@@ -7,25 +7,36 @@ private val symbols = listOf("TQQQ", "QQQ", "SPY", "^VIX")
 private val inception = LocalDate.of(2010, 2, 11)
 
 object Dd4d76DataSource {
-    suspend fun load(
+    internal suspend fun load(
         context: Context,
         nowMillis: Long = System.currentTimeMillis(),
+        fetch: suspend (String, Long, Long, String) -> MarketData? = { symbol, from, until, interval ->
+            StockApiEngine.fetchMarketDataPeriod(context, symbol, from, until, interval)
+        },
+        publishOfficial: suspend (Dd4d76AppSnapshot) -> Unit,
     ): Dd4d76AppSnapshot {
         val store = SoftRunner17dHistoryStore.get(context)
         val ledger = OfficialLedger(store.writableDatabase)
         val now = nowMillis.inNewYork()
         val through = UsSessions.latestOfficial(now)
+        val prior = ledger.last()
+        val due = prior?.day != through
         val required = DailyHistorySync.firstRequired(through)
-        val oldest = symbols.mapNotNull { store.stats(it).oldestDate }.minOrNull() ?: required
+        val initialStats = symbols.associateWith(store::stats)
+        val oldest = initialStats.values.mapNotNull { it.oldestDate }.minOrNull() ?: required
         val start = maxOf(inception, minOf(required, oldest))
         val until = now.toEpochSecond() + 1
-        val data = symbols.map { symbol ->
+        val cache = context.getSharedPreferences("dd4d76_last_quotes", Context.MODE_PRIVATE)
+        val vix = symbols.last()
+        val finalAt = UsSessions.cutoff(through) + SessionQuotes.bucket
+
+        suspend fun syncDaily(symbol: String): MarketData {
             val sync = DailyHistorySync.prepare(
                 symbol, store.read(symbol), start, nowMillis, store.processedSplits(symbol),
             ) { from ->
-                requireNotNull(StockApiEngine.fetchMarketDataPeriod(
-                    context, symbol, from.atStartOfDay(UsSessions.zone).toEpochSecond(), until,
-                )) { "$symbol 일봉 수신 실패" }
+                requireNotNull(fetch(symbol, from.atStartOfDay(UsSessions.zone).toEpochSecond(), until, "1d")) {
+                    "$symbol 일봉 수신 실패"
+                }
             }
             if (sync.replace) {
                 store.replaceBootstrap(symbol, sync.bars, "daily-full", nowMillis, sync.bars.history.size)
@@ -33,49 +44,114 @@ object Dd4d76DataSource {
                 store.upsert(symbol, sync.bars, "daily-overlap", nowMillis)
             }
             StockApiEngine.publishSyncedQuote(context, symbol, sync.bars, nowMillis)
-            requireNotNull(store.read(symbol)).copy(
+            // A retry can reuse validated peers even if another feed was delayed.
+            val marker = if (symbol == vix) "final" else "daily-$symbol"
+            cache.edit().putString(marker, sync.bars.dailyMap().keys.maxOrNull().toString()).apply()
+            return requireNotNull(store.read(symbol)).copy(
                 currentPrice = sync.bars.currentPrice,
                 prevClose = sync.bars.prevClose,
                 regularMarketTimeMillis = sync.bars.regularMarketTimeMillis,
             )
         }
+
+        val data = symbols.map { symbol ->
+            val stored = store.read(symbol)
+            val requiredDay = if (symbol == vix) UsSessions.previous(through) else through
+            val stats = initialStats.getValue(symbol)
+            val missing = stored == null || !store.isBootstrapComplete(symbol) ||
+                stats.latestDate == null || stats.latestDate < requiredDay ||
+                stats.oldestDate == null || stats.oldestDate > start
+            val marker = if (symbol == vix) "final" else "daily-$symbol"
+            val validated = cache.getString(marker, null)?.let(LocalDate::parse)
+            if (missing || due && (validated == null || validated < requiredDay))
+                syncDaily(symbol) else requireNotNull(stored)
+        }.toMutableList()
         val book = SessionBook(data, through)
-        val prior = ledger.last()
-        val next = prior?.let { UsSessions.next(it.day) } ?: through
-        if (next <= through) {
-            val minutes = requireNotNull(StockApiEngine.fetchMarketDataPeriod(context, "^VIX",
+        if (due) {
+            val next = prior?.let { UsSessions.next(it.day) } ?: through
+            val minutes = requireNotNull(fetch(vix,
                 (UsSessions.cutoff(next) - SessionQuotes.bucket) / 1000, until, "15m")) {
                 "VIX 판단 분봉 대기 $next"
             }
             book.advance(prior, { SessionQuotes.cutoff(minutes, it, nowMillis) }, ledger::append)
         }
         val official = requireNotNull(ledger.last())
-        // Optional extended quotes cannot delay or undo a completed Official.
-        var throttled = false
-        val lastQuotes = context.getSharedPreferences("dd4d76_last_quotes", Context.MODE_PRIVATE)
-        val update = lastQuotes.edit()
-        val quotes = data.mapIndexed { i, daily ->
-            val ticks = if (i == 3 || throttled) null else try {
-                StockApiEngine.fetchMarketDataPeriod(context, symbols[i], until - 86400, until, "1m")
+        val marks = ledger.marks()
+        val close = official.input
+        val fallback = listOf(close.tqqqClose, close.qqqClose, close.spyClose, close.vixClose)
+        fun quotes(ticks: List<MarketData?>): List<Print> {
+            val update = cache.edit()
+            val result = data.mapIndexed { i, daily ->
+                val key = symbols[i]
+                val splits = store.processedSplits(key).toString()
+                val local = Print(Double.fromBits(cache.getLong("$key-price", 0)), cache.getLong(key, 0))
+                val basis = Print(fallback[i], official.decisionAt)
+                val held = if (local.at in basis.at..nowMillis && local.price.isFinite() && local.price > 0 &&
+                    cache.getString("$key-splits", null) == splits) local else basis
+                val quote = SessionQuotes.latest(daily, ticks[i], nowMillis, held)
+                update.putLong(key, quote.at).putLong("$key-price", quote.price.toBits())
+                    .putString("$key-splits", splits)
+                quote
+            }
+            update.apply()
+            return result
+        }
+
+        // Also bridges process death between the SQLite commit and UI/notification delivery.
+        val ticks = MutableList<MarketData?>(4) { null }
+        val saved = quotes(ticks)
+        if (due || Dd4d76SnapshotStore.read(context)?.let {
+                it.officialDate != through.toString() || it.stale
+            } != false || !Dd4d76Notifier.hasProcessed(context, through.toString())) {
+            publishOfficial(book.view(official, marks, saved, nowMillis, held = symbols.toSet()))
+        }
+
+        var throttled = YahooBackoff.remaining(context) > 0
+        suspend fun optional(request: suspend () -> MarketData?): MarketData? {
+            if (throttled) return null
+            return try {
+                request()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: YahooThrottled) {
                 throttled = true
                 null
+            } catch (_: Exception) {
+                null
             }
-            val key = symbols[i]
-            val latest = SessionQuotes.latest(daily, ticks, nowMillis)
-            // Keep a single last print per symbol across weekend outages. It has
-            // no path to the regular bars, the Official input or the R4 denominator.
-            val at = lastQuotes.getLong(key, 0)
-            val price = Double.fromBits(lastQuotes.getLong("$key-price", 0))
-            val keep = at in (latest.at + 1)..nowMillis && price.isFinite() && price > 0 &&
-                lastQuotes.getString("$key-splits", null) == store.processedSplits(key).toString()
-            val quote = if (keep) Print(price, at) else latest
-            update.putLong(key, quote.at).putLong("$key-price", quote.price.toBits())
-                .putString("$key-splits", store.processedSplits(key).toString())
-            quote
         }
-        update.apply()
-        return book.view(official, ledger.marks(), quotes, nowMillis, throttled)
+
+        // The final VIX revision belongs only to market history. Never replay the decision.
+        val missingFinal = nowMillis >= finalAt && cache.getString("final", null) != through.toString()
+        if (missingFinal && data.last().regularMarketTimeMillis == null) {
+            optional { syncDaily(vix) }?.let { data[3] = it }
+        }
+        val held = mutableSetOf<String>()
+        val poll = MarketRefreshSchedule.quoteWindow(now)
+        for ((i, symbol) in symbols.withIndex()) {
+            val active = if (i == 3) UsSessions.vixOpen(now) else poll
+            if (active) {
+                val last = cache.getLong("poll-$symbol", 0)
+                if (nowMillis - last in 0 until 60_000L) continue
+                // Bridge an opening gap once, then fetch only the latest minutes.
+                val seconds = if (nowMillis - saved[i].at > 3600_000L) 86400 else 3600
+                ticks[i] = optional { fetch(symbol, until - seconds, until, "1m") }
+                ticks[i]?.let { quote ->
+                    cache.edit().putLong("poll-$symbol", nowMillis).apply()
+                    // Keep secondary widgets on regular-market metadata only.
+                    if (quote.currentPrice.isFinite() && quote.currentPrice > 0 &&
+                        quote.regularMarketTimeMillis?.let { it in 1..nowMillis } == true) {
+                        StockApiEngine.publishSyncedQuote(context, symbol, data[i].copy(
+                            currentPrice = quote.currentPrice, regularMarketTimeMillis = quote.regularMarketTimeMillis,
+                        ), nowMillis)
+                    }
+                }
+            }
+            if (ticks[i] == null) held += symbol
+        }
+        val updated = quotes(ticks)
+        val finalPending = nowMillis >= finalAt && cache.getString("final", null) != through.toString()
+        return book.view(official, marks, updated, nowMillis, throttled, held, finalPending)
     }
 }
 
@@ -125,6 +201,7 @@ internal class SessionBook(data: List<MarketData>, private val through: LocalDat
 
     fun view(
         committed: Official, marks: List<Mark>, quotes: List<Print>, now: Long, throttled: Boolean = false,
+        held: Set<String> = emptySet(), finalPending: Boolean = false,
     ): Dd4d76AppSnapshot {
         require(committed.day == through && through == UsSessions.latestOfficial(now.inNewYork()))
         val date = UsSessions.next(through)
@@ -134,8 +211,12 @@ internal class SessionBook(data: List<MarketData>, private val through: LocalDat
         val state = committed.resume(history.last().tqqqClose)
         val signal = Dd4d76Replay.replay(history + preview, 0, prior = state).signals.single()
         val prices = history.map { it.tqqqClose }
-        val detail = SessionQuotes.describe(quotes, now)
-        val warning = if (throttled) " · 429 LAST" else ""
+        val detail = SessionQuotes.describe(quotes, now, symbols.map { it in held })
+        val warning = when {
+            throttled -> " · 429 LAST"
+            finalPending -> " · VIX FINAL 대기"
+            else -> ""
+        }
         return Dd4d76AppSnapshot(
             committed.signal, signal, through, date,
             prices.takeLast(120), SoftRunner17dIndicators.simpleMovingAverage(prices, 130).takeLast(120),
@@ -143,7 +224,9 @@ internal class SessionBook(data: List<MarketData>, private val through: LocalDat
             symbols.zip(maps.map { it.keys.maxOrNull() }).toMap(), now, false,
             "OFFICIAL $through · VIX ${committed.input.vixClose} @${UsSessions.close(through)} ET" +
                 "\nPREVIEW $date ET$warning\n$detail", committed.previousR4,
-            previewNotice = !throttled && quotes.take(3).all { now - it.at in 0..300_000L },
+            previewNotice = !throttled && symbols.take(3).none { it in held } &&
+                SessionQuotes.aligned(quotes) && quotes.take(3).all { SessionQuotes.recent(it, now) },
+            finalPending = finalPending,
         )
     }
 }

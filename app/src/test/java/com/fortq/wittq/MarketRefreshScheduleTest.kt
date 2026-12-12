@@ -33,7 +33,7 @@ class MarketRefreshScheduleTest {
     @Test
     fun postClosePollingContinuesAfterFinalization() {
         assertEquals(
-            "2026-09-22T16:15-04:00[America/New_York]",
+            "2026-09-22T16:08-04:00[America/New_York]",
             MarketRefreshSchedule.nextSlot(ny("2026-09-22T16:07:00-04:00")).toString(),
         )
         assertEquals(

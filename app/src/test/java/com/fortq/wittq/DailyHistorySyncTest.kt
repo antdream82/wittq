@@ -119,7 +119,7 @@ class DailyHistorySyncTest {
             val cutoff = stamp(day, 13, 0).inNewYork()
             assertEquals(day, UsSessions.latestOfficial(cutoff))
             assertEquals(cutoff, MarketRefreshSchedule.nextSlot(cutoff.minusMinutes(1)))
-            assertEquals(cutoff.plusMinutes(5), MarketRefreshSchedule.nextSlot(cutoff))
+            assertEquals(cutoff.plusMinutes(1), MarketRefreshSchedule.nextSlot(cutoff))
         }
     }
 

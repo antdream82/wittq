@@ -21,27 +21,48 @@ internal object SessionQuotes {
         return Print(price, end)
     }
 
-    fun latest(daily: MarketData, minutes: MarketData?, now: Long): Print {
+    fun latest(daily: MarketData, minutes: MarketData?, now: Long, held: Print? = null): Print {
         val quotes = listOfNotNull(daily, minutes).mapNotNull { d ->
             d.regularMarketTimeMillis?.takeIf { it <= now && d.currentPrice.isFinite() && d.currentPrice > 0 }
                 ?.let { Print(d.currentPrice, it) }
         } + minutes?.timestamps.orEmpty().mapIndexedNotNull { i, t ->
-            if (t <= now) Print(requireNotNull(minutes).history[i], t) else null
+            val price = minutes?.history?.getOrNull(i)
+            if (t in 1..now && price != null && price.isFinite() && price > 0) Print(price, t) else null
         }
-        return requireNotNull(quotes.maxByOrNull { it.at })
+        return requireNotNull((quotes + listOfNotNull(held)).maxByOrNull { it.at })
+    }
+
+    private fun phase(at: Long): Int {
+        val ny = at.inNewYork()
+        val date = ny.toLocalDate()
+        return when {
+            ny.hour >= 20 || ny.hour < 4 -> 0
+            !UsSessions.isSession(date) -> -1
+            ny.toLocalTime() < UsSessions.open -> 1
+            ny.toLocalTime() < UsSessions.close(date) -> 2
+            else -> 3
+        }
+    }
+
+    fun recent(quote: Print, now: Long) =
+        now - quote.at in 0..300_000L && phase(quote.at) == phase(now)
+
+    fun aligned(quotes: List<Print>): Boolean {
+        val stamps = quotes.take(3).map { it.at }
+        return stamps.max() - stamps.min() <= 60_000L
     }
 
     private val fmt = DateTimeFormatter.ofPattern("MM/dd HH:mm")
-    fun describe(quotes: List<Print>, now: Long): String {
-        val names = listOf("TQ", "Q", "SPY", "VIX")
+    fun describe(quotes: List<Print>, now: Long, held: List<Boolean> = List(4) { false }): String {
+        val names = listOf("TQQQ", "QQQ", "SPY", "VIX")
         return quotes.mapIndexed { i, quote ->
             val kind = when {
                 i == 3 && !UsSessions.vixOpen(now.inNewYork()) -> "CLOSED"
-                now - quote.at > 5 * 60_000 -> "LAST"
+                held[i] || (i != 3 && !recent(quote, now)) || now - quote.at > 5 * 60_000 -> "LAST"
                 else -> "ASOF"
             }
             String.format(Locale.US, "%s %.2f %s %s", names[i], quote.price,
                 quote.at.inNewYork().format(fmt), kind)
-        }.joinToString(" · ")
+        }.joinToString(" · ") + if (!aligned(quotes)) " · ETF 시각 불일치" else ""
     }
 }

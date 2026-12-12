@@ -334,7 +334,7 @@ private fun Dd4d76Content(
                     style = TextStyle(color = ColorProvider(statusColor), fontSize = (8.6f * footerFactor).sp),
                 )
                 if (snapshot.previewDate != null) Text(
-                    snapshot.statusMessage.substringAfterLast("VIX ").let { "VIX $it ET" },
+                    snapshot.statusMessage.substringAfterLast("\n").let { "$it ET" },
                     style = TextStyle(color = ColorProvider(statusColor), fontSize = (8.6f * footerFactor).sp),
                 )
                 val wake = if (refreshDiagnostics.lastTriggerSource == AutoRefreshScheduler.TRIGGER_EXACT_ALARM) {

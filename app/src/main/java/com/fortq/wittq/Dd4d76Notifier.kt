@@ -43,6 +43,9 @@ object Dd4d76Notifier {
         ).joinToString(" · ").ifEmpty { null }
     }
 
+    internal fun hasProcessed(context: Context, date: String) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_OFFICIAL_DATE, null) == date
+
     @Synchronized
     fun process(context: Context, snapshot: Dd4d76AppSnapshot) {
         if (snapshot.stale) return
