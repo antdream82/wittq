@@ -115,19 +115,19 @@ class DailyHistorySyncTest {
         assertTrue(UsSessions.isSession(LocalDate.parse("2021-12-31")))
         for (date in listOf("2025-07-03", "2026-11-27", "2026-12-24")) {
             val day = LocalDate.parse(date)
-            assertTrue(UsSessions.latestOfficial(stamp(day, 13, 19).inNewYork()) < day)
-            val cutoff = stamp(day, 13, 20).inNewYork()
+            assertTrue(UsSessions.latestOfficial(stamp(day, 12, 59).inNewYork()) < day)
+            val cutoff = stamp(day, 13, 0).inNewYork()
             assertEquals(day, UsSessions.latestOfficial(cutoff))
             assertEquals(cutoff, MarketRefreshSchedule.nextSlot(cutoff.minusMinutes(1)))
-            assertEquals(cutoff.plusMinutes(20), MarketRefreshSchedule.nextSlot(cutoff))
+            assertEquals(cutoff.plusMinutes(5), MarketRefreshSchedule.nextSlot(cutoff))
         }
     }
 
     @Test fun nextSlotTracksBothDaylightSavingChanges() {
         assertEquals("2026-03-09T13:30:00Z",
-            MarketRefreshSchedule.nextSlot(ZonedDateTime.parse("2026-03-06T22:00Z")).toInstant().toString())
+            MarketRefreshSchedule.nextSlot(ZonedDateTime.parse("2026-03-09T13:29Z")).toInstant().toString())
         assertEquals("2026-11-02T14:30:00Z",
-            MarketRefreshSchedule.nextSlot(ZonedDateTime.parse("2026-10-30T22:00Z")).toInstant().toString())
+            MarketRefreshSchedule.nextSlot(ZonedDateTime.parse("2026-11-02T14:29Z")).toInstant().toString())
     }
     @Test fun minimumTargetConsistencyAndToleranceBoundaries() {
         assertFalse(DailyHistorySync.canAppend(List(9) { 1.0 }))

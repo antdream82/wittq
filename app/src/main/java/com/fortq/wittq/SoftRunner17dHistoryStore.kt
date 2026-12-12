@@ -38,6 +38,7 @@ class SoftRunner17dHistoryStore private constructor(context: Context) :
     }
 
     override fun onCreate(db: SQLiteDatabase) {
+        OfficialLedger.create(db)
         db.execSQL(
             """
             CREATE TABLE $TABLE_BARS (
@@ -65,8 +66,7 @@ class SoftRunner17dHistoryStore private constructor(context: Context) :
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Schema v1 is append-only. Future migrations should preserve bars.
-        if (oldVersion < 1) onCreate(db)
+        if (oldVersion < 2) OfficialLedger.create(db)
     }
 
     private fun canonicalBars(data: MarketData): List<CanonicalBar> =
@@ -289,7 +289,7 @@ class SoftRunner17dHistoryStore private constructor(context: Context) :
 
     companion object {
         private const val DB_NAME = "soft_runner_17d_history.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
         private const val TABLE_BARS = "daily_bars"
         private const val TABLE_META = "metadata"
 

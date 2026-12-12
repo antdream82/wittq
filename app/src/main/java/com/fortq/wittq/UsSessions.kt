@@ -72,8 +72,19 @@ internal object UsSessions {
     fun latestOfficial(now: ZonedDateTime): LocalDate {
         val ny = now.withZoneSameInstant(zone)
         val d = ny.toLocalDate()
-        if (isSession(d) && ny.toLocalTime() >= close(d).plusMinutes(20)) return d
+        if (isSession(d) && ny.toLocalTime() >= close(d)) return d
         return generateSequence(d.minusDays(1)) { it.minusDays(1) }.first(::isSession)
+    }
+
+    fun next(day: LocalDate) = generateSequence(day.plusDays(1)) { it.plusDays(1) }.first(::isSession)
+    fun previous(day: LocalDate) = generateSequence(day.minusDays(1)) { it.minusDays(1) }.first(::isSession)
+    fun cutoff(day: LocalDate) = day.atTime(close(day)).atZone(zone).toInstant().toEpochMilli()
+
+    fun vixOpen(ny: ZonedDateTime): Boolean {
+        val t = ny.toLocalTime()
+        return isSession(ny.toLocalDate()) && t >= LocalTime.of(3, 15) &&
+            t < close(ny.toLocalDate()).plusMinutes(15) &&
+            (t < LocalTime.of(9, 25) || t >= open)
     }
 
     fun sessions(from: LocalDate, through: LocalDate) =

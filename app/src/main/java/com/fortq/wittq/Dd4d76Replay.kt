@@ -8,6 +8,7 @@ internal object Dd4d76Replay {
         bars: List<Dd4d76Bar>,
         contextStart: Int,
         wilder: Pair<Double, Double>? = null,
+        prior: Dd4d76State? = null,
     ): Dd4d76ReplayResult {
         require(contextStart == 0 || contextStart >= 243)
         require(bars.size > maxOf(209, contextStart))
@@ -28,9 +29,11 @@ internal object Dd4d76Replay {
         val rv40 = indicators.rollingReturnVolatility(t, 40)
         val slope = indicators.rollingLinearSlope(t.indices.map { i -> ma200[i]?.let { t[i] / it * 100 } }, 45)
         val sma130 = indicators.simpleMovingAverage(t.drop(contextStart), 130)
-        val start = maxOf(209, contextStart)
+        // Resume advances exactly one day. Earlier prices feed only indicators and R4.
+        if (prior != null) require(contextStart == 0 && prior.lastProcessedDate == bars[bars.lastIndex - 1].date)
+        val start = if (prior != null) bars.lastIndex else maxOf(209, contextStart)
         // In Long the 209 not-ready rows only advance the CT hard-clear clock.
-        var state = if (contextStart == 0) Dd4d76State(clear = 209, riskEpisode = 1, resetReady = true)
+        var state = prior ?: if (contextStart == 0) Dd4d76State(clear = 209, riskEpisode = 1, resetReady = true)
             else Dd4d76State()
         val signals = ArrayList<Dd4d76Signal>(bars.size - start)
         for (i in start until bars.size) {

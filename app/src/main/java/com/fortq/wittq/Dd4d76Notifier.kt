@@ -17,7 +17,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 object Dd4d76Notifier {
-    internal const val PREFS = "notifications_$STRATEGY_ID"
+    internal const val PREFS = "notifications_tqqq_close_v1_$STRATEGY_ID"
     private const val OFFICIAL_CHANNEL = "soft_runner_17d_official"
     private const val PREVIEW_CHANNEL = "soft_runner_17d_preview"
     private const val OFFICIAL_NOTIFICATION_ID = 1701
@@ -89,7 +89,7 @@ object Dd4d76Notifier {
             }
         }
 
-        if (snapshot.previewDate > snapshot.officialDate) {
+        if (snapshot.previewNotice && snapshot.previewDate > snapshot.officialDate) {
             val previewDate = snapshot.previewDate.toString()
             val storedPreviewDate = prefs.getString(KEY_PREVIEW_DATE, null)
             val priorPreview = if (storedPreviewDate == previewDate) {
@@ -102,10 +102,10 @@ object Dd4d76Notifier {
                     context = context,
                     channelId = PREVIEW_CHANNEL,
                     notificationId = PREVIEW_NOTIFICATION_ID,
-                    title = "dd4d76 장중 예상 목표",
+                    title = "dd4d76 예상 목표",
                     shortText = "${ratioLabel(priorPreview)} → ${ratioLabel(snapshot.preview.finalTarget)}",
                     body = buildString {
-                        append("PREVIEW · 장마감 전 변경 가능")
+                        append("PREVIEW ${snapshot.previewDate} · 변경 가능")
                         append("\n${ratioLabel(priorPreview)} → ${ratioLabel(snapshot.preview.finalTarget)}")
                         append("\n${snapshot.preview.reason.label}")
                         append("\nR4 ${snapshot.preview.gateLabel()}")
@@ -169,9 +169,9 @@ object Dd4d76Notifier {
         manager.createNotificationChannel(
             NotificationChannel(
                 PREVIEW_CHANNEL,
-                "dd4d76 장중 예상 목표",
+                "dd4d76 예상 목표",
                 NotificationManager.IMPORTANCE_HIGH,
-            ).apply { description = "장중 데이터 기반 dd4d76 예상 목표 변경" },
+            ).apply { description = "최근 시세 기반 dd4d76 예상 목표 변경" },
         )
     }
 

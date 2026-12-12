@@ -30,7 +30,10 @@ class StockUpdateWorker(
         try {
             val loaded = Dd4d76DataSource.load(context)
             YahooBackoff.syncCompleted(context)
-            if (workKind != AutoRefreshScheduler.WORK_KIND_REPAIR) {
+            val cooldown = YahooBackoff.remaining(context) > 0
+            if (cooldown) {
+                if (workKind != AutoRefreshScheduler.WORK_KIND_REPAIR) scheduleRepairRetry(context)
+            } else if (workKind != AutoRefreshScheduler.WORK_KIND_REPAIR) {
                 WorkManager.getInstance(context).cancelUniqueWork(REPAIR_WORK_NAME)
             }
             AutoRefreshScheduler.recordCalcComplete(context)
@@ -53,7 +56,7 @@ class StockUpdateWorker(
             StockWidget().updateAll(context)
             AGTQWidget().updateAll(context)
             SnowWidget().updateAll(context)
-            Result.success()
+            if (cooldown && workKind == AutoRefreshScheduler.WORK_KIND_REPAIR) Result.retry() else Result.success()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

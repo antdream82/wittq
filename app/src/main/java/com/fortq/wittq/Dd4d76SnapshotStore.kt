@@ -81,8 +81,8 @@ internal fun Dd4d76AppSnapshot.display(): Dd4d76WidgetSnapshot = with(official) 
 
 object Dd4d76SnapshotStore {
     private const val PREFS = "SoftRunner17dSnapshot"
-    private const val LEGACY_SNAPSHOT = "snapshot_v4_$STRATEGY_ID"
-    internal const val KEY_SNAPSHOT = "snapshot_v5_$STRATEGY_ID"
+    private const val LEGACY_SNAPSHOT = "snapshot_v5_$STRATEGY_ID"
+    internal const val KEY_SNAPSHOT = "snapshot_v6_$STRATEGY_ID"
     private const val KEY_ERROR = "sync_error_$STRATEGY_ID"
     private const val KEY_ERROR_AT = "sync_error_at_$STRATEGY_ID"
     private val gson = Gson()
@@ -99,12 +99,12 @@ object Dd4d76SnapshotStore {
         val cached = gson.fromJson(raw, Dd4d76WidgetSnapshot::class.java)
         if (cached.strategy != STRATEGY_ID) return null
         val date = LocalDate.parse(cached.officialDate)
-        val today = now.toLocalDate()
         val stale = cached.stale || error != null || date != UsSessions.latestOfficial(now)
-        val live = UsSessions.isLive(now)
-        if (stale || cached.previewDate != null && (!live || cached.previewDate != today.toString())) {
+        if (stale || cached.previewDate != null && cached.previewDate != UsSessions.next(date).toString()) {
             cached.copy(stale = stale, previewDate = null, previewTarget = cached.officialTarget,
                 statusMessage = if (stale) "STALE $date" + (error?.let { " · $it" } ?: "") else "OFFICIAL $date")
+        } else if (now.toInstant().toEpochMilli() - cached.updatedAtMillis > 20 * 60_000) {
+            cached.copy(statusMessage = "LAST · " + cached.statusMessage.replace("ASOF", "LAST"))
         } else cached
     }.getOrNull()
 
