@@ -16,7 +16,7 @@
 
 - Show SMA130 on chart: 기본 켜짐.
 - Show buy/sell and transition markers: 기본 켜짐. 작은 원 대신 파란 BUY, 보라 SELL의 큰 흰 글씨 라벨을 봉 위아래에 표시한다. CT 진입·종료, CT STOP 및 R4 ADD는 서로 겹치지 않도록 이벤트 라벨로 표시한다. 공식 신호에도 마우스를 올리면 판단일, 비중 변경, 사유, RV20/RV40, VIX 및 CT1 잠금 상태를 표시한다. 모델 체결일 모드에서는 체결 수량·가격과 당일 새 판단을 구분하여 표시한다.
-- Show reconstructed historical trades: 기본 켜짐. 2026-09-21 이전 일봉 기반 복원 이력도 BUY*/SELL*로 표시한다. 별표가 있는 라벨은 사후 재구성값이며 당시 Official 알림이 아니다. 원래 판단 날짜에 배치되지만 해당 VIX 최종값은 다음 거래일에 확인한다. TradingView가 로드한 차트 범위와 최대 라벨 500개 제한 내에서 표시한다.
+- Show reconstructed historical trades: 기본 켜짐. 2026-09-21 이전 일봉 기반 복원 이력도 BUY*, SELL*, CT BUY*, CT EXIT*, CT STOP*, R4 ADD*로 분류한다(해당 이벤트 발생 시). 과거와 공식 신호는 동일한 분류와 상세 툴팁을 사용하며, 과거 툴팁에는 해당 일자의 VIX 최종값 및 2거래일 전 확정 VIX를 표시한다. 별표가 있는 라벨은 사후 재구성값이며 당시 Official 알림이 아니다. 원래 판단 날짜에 배치되지만 해당 VIX 최종값은 다음 거래일에 확인한다. TradingView가 로드한 차트 범위와 최대 라벨 500개 제한 내에서 표시한다.
 - Buy/sell marker basis: 기본 Target change(목표 비중 변경일). Modeled next-close fill은 기존 모델의 체결일과 체결 방향을 표시한다. 실제 증권사 체결 내역이 아니다. 이 선택은 화면만 바꾸며 장부·Official·Preview·알림은 그대로 유지한다. 초기 209일 계산 준비 구간에는 거래 이력을 만들지 않는다.
 - Show contrarian active background: 기본 꺼짐.
 - 메인 차트 통합(overlay=true): 목표 비중·수익률·검증값은 Data Window 및 테이블에 표시하고 가격축에는 SMA130과 마커만 표시한다.

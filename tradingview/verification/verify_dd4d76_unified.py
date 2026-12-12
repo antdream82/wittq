@@ -89,7 +89,7 @@ def audit():
                  '        chartPriorTarget := resume ? official.target : readyFrame.exactBefore\n'):
         assert line in normalized
         normalized = normalized.replace(line, '', 1)
-    normalized = normalized.replace(', histDay, histOpen, histEnd, histLow, histHigh, histBefore, histTarget, histFill, exactBefore, take ? sma130 : na)', ')', 1)
+    normalized = normalized.replace(', histDay, histOpen, histEnd, histLow, histHigh, histBefore, histBook, histDenom, exactBefore, take ? sma130 : na)', ')', 1)
     a = normalized.index('    int rawRows\n', normalized.index('type Frame\n'))
     z = normalized.index('\nf_rv(', a)
     normalized = normalized[:a] + normalized[z:]
@@ -133,28 +133,39 @@ def audit():
     assert sorted(actual) == sorted(expected + extra)
     markers = calls(u, 'plotshape')
     assert not markers
-    assert 'bool buyMark = markRow and side > 0 and not ctEntryMark and not catchMark' in u
-    assert 'bool sellMark = markRow and side < 0 and not ctExitMark and not ctStopMark' in u
-    assert 'if buyMark or sellMark or ctEntryMark or ctExitMark or ctStopMark or catchMark' in u
-    assert 'bool up = buyMark or ctEntryMark or catchMark' in u
-    assert 'ctEntryMark ? "CT BUY" : ctStopMark ? "CT STOP" : ctExitMark ? "CT EXIT" : catchMark ? "R4 ADD" : up ? "BUY" : "SELL"' in u
+    # Both display lanes must share one classifier and one tooltip builder.
+    assert u.count('f_markerInfo(') == 3
+    assert u.count('f_markerTooltip(') == 3
+    assert 'f_markerInfo(hb, readyFrame.histBefore, byFill)' in u
+    assert 'f_markerInfo(b, chartPriorTarget, byFill)' in u
+    assert 'f_markerTooltip(hb, readyFrame.histBefore, readyFrame.histDenom, byFill, true, markText)' in u
+    assert 'f_markerTooltip(b, chartPriorTarget, decisionDenom, byFill, false, markText)' in u
+    classifier = u[u.index('f_markerInfo(Book'):u.index('f_markerTooltip(Book')]
+    assert 'bool buyMark = side > 0 and not ctEntryMark and not catchMark' in classifier
+    assert 'bool sellMark = side < 0 and not ctExitMark and not ctStopMark' in classifier
+    assert 'bool visible = buyMark or sellMark or ctEntryMark or ctExitMark or ctStopMark or catchMark' in classifier
+    assert 'bool up = buyMark or ctEntryMark or catchMark' in classifier
+    assert 'ctEntryMark ? "CT BUY" : ctStopMark ? "CT STOP" : ctExitMark ? "CT EXIT" : catchMark ? "R4 ADD" : up ? "BUY" : "SELL"' in classifier
     assert 'label.new(bar_index, na, markText, xloc=xloc.bar_index, yloc=up ? yloc.belowbar : yloc.abovebar, color=markColor, style=up ? label.style_label_up : label.style_label_down, textcolor=color.white, size=size.normal, tooltip=tip, force_overlay=true)' in u
     assert 'varip label' not in u
-    for tooltip_field in ('f_pct(chartPriorTarget)', 'f_pct(b.target)', 'f_reason(b.reason)',
+    tooltip = u[u.index('f_markerTooltip(Book'):u.index('bool byFill = markerMode')]
+    for tooltip_field in ('f_pct(beforeTarget)', 'f_pct(b.target)', 'f_reason(b.reason)',
                           'b.fillQty', 'b.fillPrice', 'b.rv20 * 100', 'b.rv40 * 100',
-                          'decisionDenom', 'b.locked'):
-        assert tooltip_field in u[u.index('if buyMark or sellMark'):u.index('bgcolor(')]
+                          'str.tostring(denom, "#.##")', 'b.locked', 'if reconstructed'):
+        assert tooltip_field in tooltip
     assert 'const color buyColor = color.rgb(0, 105, 230)' in u
     assert 'const color sellColor = color.rgb(151, 32, 177)' in u
     assert 'showHistoricalMarkers = input.bool(true,' in u
     assert 'markerMode = input.string("Target change",' in u
     assert 'barstate.ishistory and hasFrame' in u
     assert 'hd < exactFrom and (na(lastHistMarkDay) or hd > lastHistMarkDay)' in u
-    assert 'direction > 0 ? "BUY*" : "SELL*"' in u
-    assert 'Reconstructed historical trade (final daily VIX); not Official.' in u
+    assert 'histDenom := vx2[1]' in u
+    assert 'histBook := saved.copy()' in u
+    assert 'string markText = histText + "*"' in u
+    assert 'VIX 최종 일봉 기준 사후 복원 · 당시 Official 아님' in tooltip
     assert u.count('label.new(') == 2 and 'max_labels_count=500' in u
     assert 'bool markRow = showTransitionMarkers and publish' in u
-    assert 'f_markerSide(chartPriorTarget, b.target, b.fillQty, byFill)' in u
+    assert 'f_markerSide(beforeTarget, b.target, b.fillQty, byFill)' in classifier
     assert 'float chartSma = hasFrame and readyFrame.win.day < exactFrom ? readyFrame.chartSma : b.sma' in u
     assert calls(u, 'bgcolor') == calls(c, 'bgcolor')
     stripped = re.sub(r'//[^\n]*', '', u)
@@ -181,6 +192,7 @@ def audit():
         historical_reconstruction_display_only=True,
         high_contrast_marker_labels=True,
         official_marker_tooltips=True,
+        common_historical_official_classifier_and_tooltips=True,
         alert_logic_preserved_with_host_and_opt_in_gate=True,
         TradingView='NOT RUN',
     )
