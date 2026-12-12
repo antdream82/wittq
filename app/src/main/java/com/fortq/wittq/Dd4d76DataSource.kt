@@ -12,7 +12,7 @@ import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import java.time.temporal.ChronoUnit
 
-object SoftRunner17dDataSource {
+object Dd4d76DataSource {
     private val newYorkZone: ZoneId = ZoneId.of("America/New_York")
     private val officialCutoff: LocalTime = LocalTime.of(16, 20)
 
@@ -30,11 +30,12 @@ object SoftRunner17dDataSource {
     suspend fun load(
         context: Context,
         nowMillis: Long = System.currentTimeMillis(),
-    ): SoftRunner17dAppSnapshot {
+    ): Dd4d76AppSnapshot {
         val nowNy = Instant.ofEpochMilli(nowMillis).atZone(newYorkZone)
         val today = nowNy.toLocalDate()
         val store = SoftRunner17dHistoryStore.get(context)
 
+        val freshDates = mutableListOf<Set<LocalDate>>()
         suspend fun loadSymbol(symbol: String): MarketData {
             val before = store.stats(symbol)
             val bootstrapped = store.isBootstrapComplete(symbol) &&
@@ -60,7 +61,7 @@ object SoftRunner17dDataSource {
                 if (candidate == null || candidate.safeHistory().size < MIN_CANONICAL_BOOTSTRAP_ROWS) {
                     val received = candidate?.safeHistory()?.size ?: 0
                     Log.w(
-                        "SOFT_RUNNER_17D_DB",
+                        "WITTQ_DB",
                         "$symbol canonical bootstrap returned $received rows; retrying once",
                     )
                     delay(BOOTSTRAP_RETRY_DELAY_MS)
@@ -97,9 +98,10 @@ object SoftRunner17dDataSource {
                 }
             }
 
+            if (network != null) freshDates += dailyMap(network).keys
             val after = store.stats(symbol)
             Log.d(
-                "SOFT_RUNNER_17D_DB",
+                "WITTQ_DB",
                 "$symbol refresh=$sourceRange localRows=${after.rowCount} localLatest=${after.latestDate}",
             )
 
@@ -127,11 +129,20 @@ object SoftRunner17dDataSource {
         val spy = loadSymbol("SPY")
         val vix = loadSymbol("^VIX")
 
+        // Keep refreshing the shared history even if the private indicator seed is absent.
+        val seed = java.io.File(context.noBackupFilesDir, Warmup.FILE)
+        if (!seed.isFile) throw MissingWarmup()
+        // A prior intraday SQLite row is not evidence of a final close.
+        val latest = dailyMap(tqqq).keys.filter { isClosedDailyDate(it, nowNy) }.maxOrNull()
+        require(latest != null && freshDates.size == 4 && freshDates.all { latest in it }) {
+            "시세 갱신 미완료"
+        }
         return calculate(
             tqqq,
             qqq,
             spy,
             vix,
+            Warmup.parse(seed.readBytes()),
             nowMillis,
         )
     }
@@ -155,13 +166,14 @@ object SoftRunner17dDataSource {
         }
     }
 
-    fun calculate(
+    internal fun calculate(
         tqqq: MarketData,
         qqq: MarketData,
         spy: MarketData,
         vix: MarketData,
+        warmup: Warmup,
         nowMillis: Long = System.currentTimeMillis(),
-    ): SoftRunner17dAppSnapshot {
+    ): Dd4d76AppSnapshot {
         val nowNy = Instant.ofEpochMilli(nowMillis).atZone(newYorkZone)
         val today = nowNy.toLocalDate()
 
@@ -180,25 +192,21 @@ object SoftRunner17dDataSource {
             "VIX" to vixMap.keys.maxOrNull(),
         )
 
-        val commonDates = tqMap.keys.intersect(qMap.keys)
-            .intersect(spyMap.keys)
-            .intersect(vixMap.keys)
-            .sorted()
-        require(commonDates.isNotEmpty()) { "No common TQQQ/QQQ/SPY/VIX dates" }
-
-        val latestCommon = commonDates.last()
-        val officialDates = if (isClosedDailyDate(latestCommon, nowNy)) {
-            commonDates
-        } else {
-            commonDates.dropLast(1)
+        val maps = listOf(tqMap, qMap, spyMap, vixMap)
+        val officialDates = tqMap.keys.filter { it >= actualStart && isClosedDailyDate(it, nowNy) }.sorted()
+        require(officialDates.size >= MIN_BOOTSTRAP_ROWS && officialDates.first() == actualStart) {
+            "2010-02-11부터 일별 시세 필요"
         }
-        require(officialDates.size >= MIN_BOOTSTRAP_ROWS) {
-            "Insufficient aligned history (${officialDates.size} rows); $MIN_BOOTSTRAP_ROWS+ required"
-        }
+        val dates = officialDates.toSet()
+        // VIX can have additional dates when equities do not trade.
+        require(maps.all { it.keys.containsAll(dates) } &&
+            maps.take(3).all { series ->
+                series.keys.none { it >= actualStart && isClosedDailyDate(it, nowNy) && it !in dates }
+            }) { "종목별 확정일 불일치" }
+        validateCalendar(officialDates)
 
-        // Replay is local-only. No long-range network request is needed here.
         val officialBars = officialDates.map { date ->
-            SoftRunner17dBar(
+            Dd4d76Bar(
                 date = date,
                 qqqClose = qMap.getValue(date),
                 tqqqClose = tqMap.getValue(date),
@@ -206,26 +214,11 @@ object SoftRunner17dDataSource {
                 vixClose = vixMap.getValue(date),
             )
         }
-        val officialReplay = SoftRunner17dReplay.replay(officialBars)
+        val officialReplay = warmup.replay(officialBars)
         val official = requireNotNull(officialReplay.latest)
-
-        // Performance uses only completed OFFICIAL rows. Same-close execution means
-        // the position decided at close t earns the TQQQ return from t to t+1.
-        val trailingReturn1y = SoftRunner17dReturns.trailingPercent(
-            officialBars,
-            officialReplay.signals,
-            months = 12,
-        )
-        val trailingReturn6m = SoftRunner17dReturns.trailingPercent(
-            officialBars,
-            officialReplay.signals,
-            months = 6,
-        )
-        val trailingReturn3m = SoftRunner17dReturns.trailingPercent(
-            officialBars,
-            officialReplay.signals,
-            months = 3,
-        )
+        val ageDays = ChronoUnit.DAYS.between(official.date, today)
+        val stale = ageDays > 4 || (isClosedDailyDate(today, nowNy) && official.date < today)
+        val signals = officialReplay.signals
 
         val currentPricesValid = listOf(
             tqqq.currentPrice,
@@ -236,16 +229,12 @@ object SoftRunner17dDataSource {
         val previewWindow = isWeekday(today) &&
             !nowNy.toLocalTime().isBefore(LocalTime.of(9, 30)) &&
             nowNy.toLocalTime().isBefore(LocalTime.of(17, 20))
-        val sourcesCoverOfficialDate = sourceDates.values.all { latest ->
-            latest != null && !latest.isBefore(official.date)
-        }
         val previewBar = if (
-            official.date < today &&
-            previewWindow &&
-            sourcesCoverOfficialDate &&
+            !stale && official.date < today && previewWindow &&
+            sourceDates.values.all { it == today } &&
             currentPricesValid
         ) {
-            SoftRunner17dBar(
+            Dd4d76Bar(
                 date = today,
                 qqqClose = qqq.currentPrice,
                 tqqqClose = tqqq.currentPrice,
@@ -256,29 +245,25 @@ object SoftRunner17dDataSource {
             null
         }
 
-        val previewBars = if (previewBar != null) officialBars + previewBar else officialBars
-        val previewReplay = if (previewBar != null) SoftRunner17dReplay.replay(previewBars) else officialReplay
-        val preview = requireNotNull(previewReplay.latest)
-        val sma290 = SoftRunner17dReplay.sma290Series(previewBars)
-
-        val ageDays = ChronoUnit.DAYS.between(official.date, today)
-        val stale = ageDays > 4 || sourceDates.values.any { it == null }
+        // Preview has no write path into the official account, CT1, chart or returns.
+        val preview = if (previewBar == null) official else
+            requireNotNull(warmup.replay(officialBars + previewBar).latest)
         val status = when {
             stale -> "STALE: official ${official.date}"
             preview.date > official.date -> "LIVE PREVIEW ${preview.date} / OFFICIAL ${official.date}"
             else -> "OFFICIAL ${official.date}"
         }
 
-        return SoftRunner17dAppSnapshot(
+        return Dd4d76AppSnapshot(
             official = official,
             preview = preview,
             officialDate = official.date,
             previewDate = preview.date,
-            priceHistory = previewBars.map { it.tqqqClose }.takeLast(120),
-            sma290History = sma290.takeLast(120),
-            trailingReturn1y = trailingReturn1y,
-            trailingReturn6m = trailingReturn6m,
-            trailingReturn3m = trailingReturn3m,
+            priceHistory = signals.takeLast(120).map { it.tqqqClose },
+            sma130History = signals.takeLast(120).map { it.tqqqSma130 },
+            trailingReturn1y = signals.trailingPercent(12),
+            trailingReturn6m = signals.trailingPercent(6),
+            trailingReturn3m = signals.trailingPercent(3),
             sourceLatestDates = sourceDates,
             updatedAtMillis = nowMillis,
             stale = stale,
@@ -286,7 +271,22 @@ object SoftRunner17dDataSource {
         )
     }
 
+    internal fun validateCalendar(dates: List<LocalDate>) {
+        require(dates.zipWithNext().all { (a, b) -> ChronoUnit.DAYS.between(a, b) in 1..5 }) {
+            "일별 시세 공백"
+        }
+        val cutoff = LocalDate.of(2026, 8, 20)
+        if (dates.last() >= cutoff) {
+            val frozenDates = dates.takeWhile { it <= cutoff }.joinToString("\n")
+            require(frozenDates.toByteArray().sha256() ==
+                "8c6995634279d9a2b2458b2e646bba734ce8d3c44e980747b43fea12638ae180") {
+                "기준 거래일 누락 또는 불일치"
+            }
+        }
+    }
+
     private fun dailyMap(data: MarketData): Map<LocalDate, Double> {
+        require(data.safeTimestamps().size == data.safeHistory().size)
         val result = linkedMapOf<LocalDate, Double>()
         data.safeTimestamps().zip(data.safeHistory()).forEach { (timestamp, close) ->
             if (close.isFinite() && close > 0.0) {
@@ -307,3 +307,5 @@ object SoftRunner17dDataSource {
     private fun isWeekday(date: LocalDate): Boolean =
         date.dayOfWeek != DayOfWeek.SATURDAY && date.dayOfWeek != DayOfWeek.SUNDAY
 }
+
+internal class MissingWarmup : IllegalStateException("앱에서 dd4d76-v1.seed 초기 자료를 불러오세요")

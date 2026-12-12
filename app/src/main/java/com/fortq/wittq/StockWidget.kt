@@ -45,17 +45,17 @@ class StockWidget : GlanceAppWidget() {
 
     @SuppressLint("RestrictedApi")
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val snapshot = SoftRunner17dSnapshotStore.read(context)
-        if (snapshot == null) {
+        val snapshot = Dd4d76SnapshotStore.read(context)
+        if (snapshot == null && Dd4d76SnapshotStore.getError(context) == null) {
             AutoRefreshScheduler.ensureStockNow(context)
         }
 
-        val lastError = SoftRunner17dSnapshotStore.getError(context)
+        val lastError = Dd4d76SnapshotStore.getError(context)
         val refreshDiagnostics = AutoRefreshScheduler.diagnostics(context)
         val actualAttemptAt = if (snapshot != null) {
             snapshot.updatedAtMillis
         } else {
-            SoftRunner17dSnapshotStore.getErrorAt(context)
+            Dd4d76SnapshotStore.getErrorAt(context)
         }
         val lastUpdate = if (actualAttemptAt > 0L) {
             SimpleDateFormat("MM/dd HH:mm", Locale.getDefault()).format(Date(actualAttemptAt))
@@ -65,11 +65,11 @@ class StockWidget : GlanceAppWidget() {
 
         provideContent {
             if (snapshot == null) {
-                ErrorContent(lastError ?: "Initializing local 17d history...", lastUpdate)
+                ErrorContent(lastError ?: "Initializing local dd4d76 history...", lastUpdate)
             } else {
-                SoftRunner17dContent(
+                Dd4d76Content(
                     snapshot = snapshot,
-                    chart = drawChart(snapshot.priceHistory, snapshot.sma290History),
+                    chart = drawChart(snapshot.priceHistory, snapshot.sma130History),
                     lastUpdate = lastUpdate,
                     refreshDiagnostics = refreshDiagnostics,
                     size = LocalSize.current,
@@ -181,8 +181,8 @@ private data class TargetHeadline(
 
 @SuppressLint("RestrictedApi")
 @Composable
-private fun SoftRunner17dContent(
-    snapshot: SoftRunner17dWidgetSnapshot,
+private fun Dd4d76Content(
+    snapshot: Dd4d76WidgetSnapshot,
     chart: Bitmap?,
     lastUpdate: String,
     refreshDiagnostics: RefreshDiagnostics,
@@ -208,8 +208,9 @@ private fun SoftRunner17dContent(
         snapshot.previewTarget < 90.0 -> blendColor(previewBaseColor, Color(0xFF69A6C7), 0.62f)
         else -> blendColor(previewBaseColor, Color(0xFF69B88B), 0.62f)
     }
-    val officialHeadline = targetHeadline("OFFICIAL", snapshot.officialTarget)
-    val previewHeadline = targetHeadline("PREVIEW", snapshot.previewTarget)
+    val officialHeadline = targetHeadline("OFFICIAL 다음 목표", snapshot.officialTarget)
+    val previewHeadline = if (snapshot.previewDate != null) targetHeadline("PREVIEW", snapshot.previewTarget)
+        else TargetHeadline("PREVIEW", "—")
     val statusColor = if (snapshot.stale) Color(0xFFFF453A) else Color(0xFFB0B0B5)
 
     Box(
@@ -221,10 +222,10 @@ private fun SoftRunner17dContent(
     ) {
         Column(modifier = GlanceModifier.fillMaxSize()) {
             Text(
-                "17d SOFT RUNNER",
+                "dd4d76c3ff2b · ${snapshot.officialDate} · ${if (snapshot.stale) "STALE" else "모의"}",
                 style = TextStyle(
-                    color = ColorProvider(Color.LightGray),
-                    fontSize = (13.5f * factor).sp,
+                    color = ColorProvider(statusColor),
+                    fontSize = (12f * factor).sp,
                     fontWeight = FontWeight.Bold,
                 ),
             )
@@ -234,7 +235,7 @@ private fun SoftRunner17dContent(
                 if (chart != null) {
                     Image(
                         provider = ImageProvider(chart),
-                        contentDescription = "TQQQ and SMA290 chart",
+                        contentDescription = "TQQQ and SMA130 chart",
                         contentScale = ContentScale.FillBounds,
                         modifier = GlanceModifier.defaultWeight().fillMaxHeight(),
                     )
@@ -290,7 +291,7 @@ private fun SoftRunner17dContent(
             // well below the 10-direct-child app-widget limit.
             Column(modifier = GlanceModifier.fillMaxWidth()) {
                 Text(
-                    "Reason ${compactReason(snapshot.reason)} · Runner ${runnerStatusLabel(snapshot.runnerStatus)} · Release ${releaseStatusLabel(snapshot.releaseStatus)} · Contra ${onOff(snapshot.contrarianActive)} · Risk ${onOff(snapshot.hardRisk)}",
+                    "${snapshot.holdings} · ${snapshot.execution}",
                     modifier = GlanceModifier
                         .fillMaxWidth()
                         .padding(bottom = (0.9f * footerFactor).dp),
@@ -302,7 +303,7 @@ private fun SoftRunner17dContent(
                 )
 
                 Text(
-                    "TQQQ ${money(snapshot.tqqqClose)} · SMA290 ${snapshot.tqqqSma290?.let(::money) ?: "-"} · Disp ${formatDisp(snapshot.tqqqSma290Ratio)}",
+                    "TQQQ ${money(snapshot.tqqqClose)} · SMA130 ${snapshot.tqqqSma130?.let(::money) ?: "-"} · Disp ${formatDisp(snapshot.tqqqSma130Ratio)}",
                     modifier = GlanceModifier
                         .fillMaxWidth()
                         .padding(bottom = (0.9f * footerFactor).dp),
@@ -326,7 +327,7 @@ private fun SoftRunner17dContent(
                 )
 
                 Text(
-                    "Cheap ${onOff(snapshot.contrarianCheap)} · Reclaim ${onOff(snapshot.contrarianReclaim)} · ${compactStatusMessage(snapshot.statusMessage)}",
+                    "${snapshot.volatility} · R4 ${snapshot.gate} · CT1 ${snapshot.ctStatus}",
                     modifier = GlanceModifier
                         .fillMaxWidth()
                         .padding(bottom = (0.7f * footerFactor).dp),
@@ -337,6 +338,10 @@ private fun SoftRunner17dContent(
                     ),
                 )
 
+                Text(
+                    "Runner ${runnerStatusLabel(snapshot.runnerStatus)} · ${releaseStatusLabel(snapshot.releaseStatus)} · Contra ${onOff(snapshot.contrarianActive)} · Hard ${onOff(snapshot.hardRisk)} · ${compactReason(snapshot.reason)}",
+                    style = TextStyle(color = ColorProvider(statusColor), fontSize = (8.6f * footerFactor).sp),
+                )
                 val wake = if (refreshDiagnostics.lastTriggerSource == AutoRefreshScheduler.TRIGGER_EXACT_ALARM) {
                     shortTime(refreshDiagnostics.lastAlarmFiredAtMillis)
                 } else {
@@ -374,7 +379,7 @@ private fun SoftRunner17dContent(
         ) {
             Image(
                 provider = ImageProvider(R.drawable.ic_refresh),
-                contentDescription = "Refresh 17d",
+                contentDescription = "Refresh dd4d76",
                 modifier = GlanceModifier
                     .size((12 * factor).dp)
                     .clickable(actionRunCallback<RefreshSoftRunner17dCallback>()),
@@ -394,7 +399,7 @@ private fun ErrorContent(message: String, lastUpdate: String) {
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("17d updating...", style = TextStyle(color = ColorProvider(Color.White)))
+            Text("dd4d76 · 갱신 대기", style = TextStyle(color = ColorProvider(Color.White)))
             Text(message.take(150), style = TextStyle(color = ColorProvider(Color(0xFFFF453A)), fontSize = 9.sp))
             Text("Last attempt $lastUpdate", style = TextStyle(color = ColorProvider(Color(0xFF8E8E93)), fontSize = 9.sp))
             Text("Tap to retry", style = TextStyle(color = ColorProvider(Color(0xFF8E8E93)), fontSize = 8.sp))
@@ -403,9 +408,9 @@ private fun ErrorContent(message: String, lastUpdate: String) {
 }
 
 private fun targetHeadline(prefix: String, target: Double): TargetHeadline {
-    val label = SoftRunner17dNotifier.ratioLabel(target)
+    val label = Dd4d76Notifier.ratioLabel(target)
     return when {
-        label.startsWith("TQQQ ") -> TargetHeadline("$prefix TQQQ", label.removePrefix("TQQQ "))
+        label.startsWith("TQQQ ") -> TargetHeadline(prefix, label.removePrefix("TQQQ "))
         label == "CASH" -> TargetHeadline(prefix, "CASH")
         else -> TargetHeadline(prefix, label)
     }
@@ -425,7 +430,7 @@ private fun compactReason(reason: String): String = when (reason) {
 }
 
 private fun runnerStatusLabel(status: String): String = when (status) {
-    "ACTIVE" -> "20% ON"
+    "ACTIVE" -> "15% ON"
     "TRIGGER_CONFIRMING" -> "CONFIRM"
     else -> "OFF"
 }
@@ -443,12 +448,6 @@ private fun formatReturn(value: Double?): String = when {
 private fun formatDisp(value: Double?): String = when {
     value == null || !value.isFinite() -> "-"
     else -> String.format(Locale.US, "%.1f%%", value * 100)
-}
-
-private fun compactStatusMessage(status: String): String = when {
-    status.startsWith("STALE: official ") -> "STALE ${status.removePrefix("STALE: official ")}"
-    status.startsWith("LIVE PREVIEW ") -> status.removePrefix("LIVE ").replace(" / ", " · ")
-    else -> status
 }
 
 private fun shortTime(value: Long): String = when {

@@ -25,15 +25,13 @@ class StockUpdateWorker(
                 else -> AutoRefreshScheduler.TRIGGER_MANUAL
             }
         AutoRefreshScheduler.recordWorkerStart(context, workKind, triggerSource)
-        var snapshot: SoftRunner17dAppSnapshot? = null
         var autoSuccessorScheduled = false
 
         try {
-            val loaded = SoftRunner17dDataSource.load(context)
-            snapshot = loaded
+            val loaded = Dd4d76DataSource.load(context)
             AutoRefreshScheduler.recordCalcComplete(context)
-            SoftRunner17dNotifier.process(context, loaded)
-            SoftRunner17dSnapshotStore.save(context, loaded)
+            Dd4d76SnapshotStore.save(context, loaded)
+            Dd4d76Notifier.process(context, loaded)
 
             if (workKind == AutoRefreshScheduler.WORK_KIND_AUTO) {
                 val todayNy = LocalDate.now(MarketRefreshSchedule.newYorkZone)
@@ -70,7 +68,7 @@ class StockUpdateWorker(
                 append(diagnostic)
             }.take(180)
 
-            SoftRunner17dSnapshotStore.setError(context, detail)
+            Dd4d76SnapshotStore.setError(context, detail)
             Log.e("WITTQ_WORKER", "Shared market refresh failed: $detail", e)
 
             if (workKind == AutoRefreshScheduler.WORK_KIND_AUTO && !autoSuccessorScheduled) {
@@ -82,7 +80,7 @@ class StockUpdateWorker(
                 autoSuccessorScheduled = true
             }
 
-            scheduleRepairRetry(context)
+            if (e !is MissingWarmup) scheduleRepairRetry(context)
             AutoRefreshScheduler.recordWidgetUpdate(context)
             StockWidget().updateAll(context)
             AGTQWidget().updateAll(context)
