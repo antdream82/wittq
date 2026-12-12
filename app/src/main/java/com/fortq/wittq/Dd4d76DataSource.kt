@@ -19,7 +19,9 @@ object Dd4d76DataSource {
         val oldest = symbols.mapNotNull { store.stats(it).oldestDate }.minOrNull() ?: required
         val start = maxOf(inception, minOf(required, oldest))
         val data = symbols.map { symbol ->
-            val sync = DailyHistorySync.prepare(symbol, store.read(symbol), start, nowMillis) { from ->
+            val sync = DailyHistorySync.prepare(
+                symbol, store.read(symbol), start, nowMillis, store.processedSplits(symbol),
+            ) { from ->
                 requireNotNull(StockApiEngine.fetchMarketDataPeriod(
                     context, symbol, from.atStartOfDay(UsSessions.zone).toEpochSecond(),
                     now.toEpochSecond() + 1,

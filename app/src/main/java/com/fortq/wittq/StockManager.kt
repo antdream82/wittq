@@ -22,6 +22,7 @@ data class YahooResultData(
     val meta: YahooMeta,
     val indicators: YahooIndicators,
     val timestamp: List<Long> = emptyList(),
+    val events: YahooEvents? = null,
 )
 data class YahooIndicators(val quote: List<YahooQuote>)
 data class YahooQuote(val close: List<Double?>)
@@ -40,6 +41,7 @@ data class MarketData(
     val timestamps: List<Long> = emptyList(),
     val regularMarketTimeMillis: Long? = null,
     val marketState: String? = null,
+    val splitIds: Set<String> = emptySet(),
 )
 
 data class CachedMarketData(
@@ -180,7 +182,7 @@ object StockApiEngine {
     private fun symbolLock(symbol: String, interval: String, range: String): Mutex =
         symbolLocks.getOrPut("${symbol.uppercase()}|$interval|$range") { Mutex() }
 
-    private fun parseMarketData(response: YahooResponse): MarketData? {
+    internal fun parseMarketData(response: YahooResponse): MarketData? {
         val result = response.chart.result?.firstOrNull() ?: return null
         val closes = result.safeCloses()
         val timestamps = result.safeTimestamps()
@@ -192,6 +194,7 @@ object StockApiEngine {
             currentPrice = result.meta.regularMarketPrice,
             regularMarketTimeMillis = result.meta.regularMarketTime?.times(1000L),
             marketState = result.meta.marketState,
+            splitIds = result.events.splitIds(),
             prevClose = result.meta.previousClose,
             history = pairedHistory.map { it.second },
             timestamps = pairedHistory.map { it.first },
@@ -224,12 +227,14 @@ object StockApiEngine {
         "period",
     ).withLock {
         try {
-            val response = service.getHistoryPeriod(
-                symbol = symbol,
-                period1 = period1EpochSec,
-                period2 = period2EpochSec,
-                interval = interval,
-            )
+            val response = YahooBackoff.request(context) {
+                service.getHistoryPeriod(
+                    symbol = symbol,
+                    period1 = period1EpochSec,
+                    period2 = period2EpochSec,
+                    interval = interval,
+                )
+            }
             val data = parseMarketData(response)
             if (data == null) {
                 setLastError(context, "Yahoo $symbol daily sync failed: no valid daily bars")
@@ -244,6 +249,9 @@ object StockApiEngine {
             data
         } catch (e: CancellationException) {
             Log.d("API_CACHE", "Cancelled Yahoo $symbol/$interval explicit-period fetch")
+            throw e
+        } catch (e: YahooThrottled) {
+            setLastError(context, e.message)
             throw e
         } catch (e: Exception) {
             Log.e("API_ERROR", "Yahoo $symbol/$interval explicit-period: ${e.message}", e)
@@ -308,7 +316,7 @@ object StockApiEngine {
         }
 
         try {
-            val response = service.getHistory(symbol, interval, range)
+            val response = YahooBackoff.request(context) { service.getHistory(symbol, interval, range) }
             val data = parseMarketData(response)
             if (data == null) {
                 setLastError(context, "Yahoo $symbol fetch failed: no valid daily bars")
@@ -334,6 +342,7 @@ object StockApiEngine {
             Log.d("API_CACHE", "Cancelled Yahoo $symbol/$interval/$range fetch")
             throw e
         } catch (e: Exception) {
+            if (e is YahooThrottled) StockUpdateWorker.scheduleRepairRetry(context)
             Log.e("API_ERROR", "Yahoo $symbol/$interval/$range: ${e.message}", e)
             if (cached != null && cachedUsable && now - cached.savedAtMs <= CACHE_STALE_MS) {
                 setLastError(context, null)

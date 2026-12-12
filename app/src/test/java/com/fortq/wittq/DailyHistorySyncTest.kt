@@ -38,7 +38,7 @@ class DailyHistorySyncTest {
         for (end in listOf(through.minusDays(1), through.minusYears(6))) {
             val old = bars(oldest, end = end)
             val plan = prepare(old) {
-                assertEquals(old.dailyMap().keys.last().minusDays(35), it)
+                assertEquals(old.dailyMap().keys.toList().takeLast(20).first(), it)
                 bars(it)
             }
             assertFalse(plan.replace)
@@ -50,7 +50,7 @@ class DailyHistorySyncTest {
         for (price in listOf(25.0, 100.0)) {
             val requests = mutableListOf<LocalDate>()
             val result = prepare(bars(oldest)) { requests += it; bars(it, price) }
-            assertEquals(listOf(through.minusDays(35), oldest), requests)
+            assertEquals(listOf(bars(oldest).dailyMap().keys.toList().takeLast(20).first(), oldest), requests)
             assertTrue(result.replace)
             assertEquals(bars(oldest, price), result.bars)
         }
@@ -128,5 +128,108 @@ class DailyHistorySyncTest {
             MarketRefreshSchedule.nextSlot(ZonedDateTime.parse("2026-03-06T22:00Z")).toInstant().toString())
         assertEquals("2026-11-02T14:30:00Z",
             MarketRefreshSchedule.nextSlot(ZonedDateTime.parse("2026-10-30T22:00Z")).toInstant().toString())
+    }
+    @Test fun minimumTargetConsistencyAndToleranceBoundaries() {
+        assertFalse(DailyHistorySync.canAppend(List(9) { 1.0 }))
+        assertTrue(DailyHistorySync.canAppend(List(10) { 1.0 }))
+        val baseline = List(17) { 1.0 }
+        assertTrue(DailyHistorySync.canAppend(baseline + listOf(.995, 1.006, .992)))
+        assertTrue(DailyHistorySync.canAppend(baseline + listOf(1.005, 1.006, .992)))
+        assertFalse(DailyHistorySync.canAppend(baseline + listOf(.9949, 1.006, .992)))
+        assertFalse(DailyHistorySync.canAppend(baseline + listOf(1.0, .5, .5)))
+        assertFalse(DailyHistorySync.canAppend(baseline + listOf(1.0, 1.0, 2.0)))
+        assertFalse(DailyHistorySync.canAppend(List(20) { .5 }))
+    }
+
+    @Test fun mixedOldUnitsWithUnityMedianRequireCompleteRepair() {
+        val clean = bars(oldest)
+        val partlyAdjusted = clean.copy(history = clean.history.dropLast(15).map { it * 2 } + clean.history.takeLast(15))
+        val requests = mutableListOf<LocalDate>()
+        val plan = prepare(partlyAdjusted) { requests += it; bars(it) }
+        assertEquals(20, UsSessions.sessions(requests.first(), through).count())
+        assertEquals(oldest, requests.last())
+        assertTrue(plan.replace)
+        assertEquals(clean, plan.bars)
+        assertThrows(IllegalArgumentException::class.java) {
+            prepare(clean) { from ->
+                val data = bars(from)
+                data.copy(history = data.history.dropLast(5) + List(5) { 25.0 }, currentPrice = 25.0)
+            }
+        }
+    }
+
+    @Test fun newEventRepairsOldPrefixOutsideOverlapOnlyOnce() {
+        val event = setOf("2026-09-21=2.0")
+        val clean = bars(oldest).copy(splitIds = event)
+        val partial = clean.copy(history = clean.history.dropLast(50).map { it * 2 } + clean.history.takeLast(50))
+        val requests = mutableListOf<LocalDate>()
+        fun sync(stored: MarketData, processed: Set<String>?) = runBlocking {
+            DailyHistorySync.prepare("TQQQ", stored, start, now, processed) {
+                requests += it
+                bars(it).copy(splitIds = event)
+            }
+        }
+        val result = sync(partial, emptySet())
+        assertEquals(2, requests.size)
+        assertTrue(result.replace)
+        assertEquals(clean, result.bars)
+        requests.clear()
+        assertFalse(sync(clean, result.bars.splitIds).replace)
+        assertEquals(1, requests.size)
+        val corrected = sync(clean, setOf("2026-09-21=3.0", "2023-05-01=4.0"))
+        assertTrue(corrected.replace)
+        assertEquals(event + "2023-05-01=4.0", corrected.bars.splitIds)
+        requests.clear()
+        assertEquals(clean, sync(partial, null).bars)
+        assertEquals(listOf(oldest), requests)
+        assertThrows(IllegalArgumentException::class.java) {
+            prepare(partial) { if (it == oldest) bars(it) else bars(it).copy(splitIds = event) }
+        }
+    }
+
+    @Test fun insufficientRetainedOverlapRequiresAFullRequest() {
+        val since = UsSessions.sessions(start, through).take(9).last()
+        val old = bars(start, end = since)
+        val plan = prepare(old) { from ->
+            assertEquals(start, from)
+            bars(from)
+        }
+        assertTrue(plan.replace)
+        assertEquals(bars(start), plan.bars)
+    }
+
+    @Test fun conflictingQuotesFailEvenWithDifferentTimesOnTheSameDay() {
+        val prices = bars(oldest)
+        assertThrows(IllegalArgumentException::class.java) {
+            prepare(prices) { from ->
+                val fresh = bars(from, 25.0)
+                if (from == oldest) fresh.copy(history = fresh.history.dropLast(2) + listOf(25.0001, 25.0))
+                else fresh
+            }
+        }
+        val same = prices.copy(history = prices.history + prices.history.last(),
+            timestamps = prices.timestamps + stamp(through, 16))
+        assertEquals(prices.dailyMap(), same.dailyMap())
+        assertThrows(IllegalArgumentException::class.java) {
+            prepare(null) { same.copy(history = prices.history + 30.0) }
+        }
+    }
+
+    @Test fun yahooSplitPayloadIncludesForwardReverseAndRatioOnlyEvents() {
+        val time = stamp(through, 10) / 1000
+        val previous = stamp(through.minusDays(1), 10) / 1000
+        val payload = """{"chart":{"result":[{
+            "meta":{"regularMarketPrice":50,"previousClose":51},
+            "timestamp":[$time],"indicators":{"quote":[{"close":[50]}]},
+            "events":{"splits":{
+              "$time":{"date":$time,"numerator":2.0,"denominator":1,"splitRatio":"2:1"},
+              "$previous":{"splitRatio":"1/4"}
+            }}
+        }]}}"""
+        val parsed = com.google.gson.Gson().fromJson(payload, YahooResponse::class.java)
+        assertEquals(setOf("2026-09-22=2.0", "2026-09-21=0.25"),
+            StockApiEngine.parseMarketData(parsed)!!.splitIds)
+        assertThrows(IllegalArgumentException::class.java) { YahooSplit(time, 2.0, 0.0).ratio() }
+        assertThrows(IllegalArgumentException::class.java) { YahooSplit(time, 2.0, 1.0, "1:2").ratio() }
     }
 }
