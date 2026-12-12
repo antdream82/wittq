@@ -64,7 +64,7 @@ object Dd4d76Notifier {
                     body = buildString {
                         append("${ratioLabel(priorOfficial)} → ${ratioLabel(snapshot.official.finalTarget)}")
                         append("\n${snapshot.official.reason.label}")
-                        append("\nR4 ${snapshot.official.gateLabel()} · 모의 체결 전 목표")
+                        append("\nR4 ${snapshot.official.gateLabel()} · 다음 종가 목표")
                         append("\n공식일: ${snapshot.officialDate}")
                     },
                     highPriority = true,

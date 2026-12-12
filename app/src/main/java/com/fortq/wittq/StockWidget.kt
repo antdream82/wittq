@@ -222,7 +222,7 @@ private fun Dd4d76Content(
     ) {
         Column(modifier = GlanceModifier.fillMaxSize()) {
             Text(
-                "dd4d76c3ff2b · ${snapshot.officialDate} · ${if (snapshot.stale) "STALE" else "모의"}",
+                "dd4d76c3ff2b · ${snapshot.officialDate}${if (snapshot.stale) " · STALE" else ""}",
                 style = TextStyle(
                     color = ColorProvider(statusColor),
                     fontSize = (12f * factor).sp,

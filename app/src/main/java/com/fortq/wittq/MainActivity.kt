@@ -305,7 +305,7 @@ fun PriceInputScreen() {
         Spacer(modifier = Modifier.height(24.dp))
 
         Text("TQQQ · dd4d76c3ff2b", fontWeight = FontWeight.Bold)
-        Text("과열 SMA210 · 역추세 SMA130 · 쿨다운 14일 · 다음 거래일 종가 모의 체결")
+        Text("과열 SMA210 · 역추세 SMA130 · 쿨다운 14일 · 다음 거래일 종가 기준")
         Text("기기 시세 기준 · 초기 자료는 이용 권한이 있는 경우에만 불러오세요.")
         TextButton(onClick = { importSeed.launch(arrayOf("*/*")) }) {
             Text(if (seedPresent) "초기 자료 등록됨 · 다시 불러오기" else "dd4d76-v1.seed 불러오기")
