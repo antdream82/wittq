@@ -1,5 +1,7 @@
 # dd4d76 · TradingView Pine v6
 
+**최신 권장본: [통합 인디케이터](tqqq_dd4d76.pine)** ([설정·검증 안내](DD4D76_UNIFIED.md)). 기존 Production/Companion을 동시에 사용할 필요가 없다. 기존 두 파일은 호환·롤백용으로 보존한다.
+
 Android 전략 `dd4d76c3ff2b`와 같은 판단 파라미터 및 NEXT_CLOSE 체결 계약의 TQQQ 정규장 마감 검토본이다.
 
 | 파일 | 역할 |

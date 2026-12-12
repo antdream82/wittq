@@ -1,0 +1,141 @@
+"""Check the unified Pine wrapper, unchanged calculation engine and CSV contract.
+
+Run from either the research repository or the public tradingview/verification
+directory. --frozen requires the private research reference data. This does
+not compile Pine, simulate TradingView bar merging or test live alerts.
+"""
+import argparse
+import hashlib
+import json
+import re
+from pathlib import Path
+from types import SimpleNamespace
+
+import verify_dd4d76_close as close
+
+old = close.old
+HERE = Path(__file__).resolve().parent
+PINE = HERE if (HERE / 'tqqq_dd4d76.pine').is_file() else HERE.parent
+PROD = PINE / 'tqqq_dd4d76_close_production_signal.pine'
+COMP = PINE / 'tqqq_dd4d76_close_companion_display.pine'
+UNIFIED = PINE / 'tqqq_dd4d76.pine'
+
+
+def calls(text, name):
+    return [line for line in text.splitlines() if line.startswith(name + '(')]
+
+
+def expressions(text, name):
+    return re.search(r'^bool ' + name + r' = (.*)$', text, re.M).group(1)
+
+
+def host_test(text):
+    # Evaluate only the actual four boolean expressions, not a Pine runtime.
+    fields = ('supportedHost', 'alertHost', 'alertsAllowed', 'csvMode')
+    expr = {k: compile(expressions(text, k), '<host guard>', 'eval') for k in fields}
+    cases = 0
+    for prefix in ('NASDAQ', 'BATS', 'NASDAQ_DLY', 'CBOE'):
+        for kind, n in [('minutes', n) for n in (1, 3, 5, 10, 15, 30, 45, 60, 120, 240)] + [('daily', 1), ('daily', 2), ('weekly', 1)]:
+            for symbol in ('TQQQ', 'QQQ'):
+                for standard in (True, False):
+                    for input_symbol in ('NASDAQ:TQQQ', 'BATS:TQQQ'):
+                        for enabled in (True, False):
+                            for debug in (True, False):
+                                host = f'{prefix}:{symbol}'
+                                scope = dict(
+                                    chart=SimpleNamespace(is_standard=standard),
+                                    timeframe=SimpleNamespace(isminutes=kind == 'minutes',
+                                                              isdaily=kind == 'daily', multiplier=n),
+                                    syminfo=SimpleNamespace(prefix=prefix, ticker=symbol, tickerid=host),
+                                    ticker=SimpleNamespace(standard=lambda s: s), symTQQQ=input_symbol,
+                                    enableAlerts=enabled, debugParityMode=debug,
+                                )
+                                for k in fields:
+                                    scope[k] = eval(expr[k], {'__builtins__': {}}, scope)
+                                supported = standard and symbol == 'TQQQ' and prefix in ('NASDAQ', 'BATS', 'NASDAQ_DLY') and (kind == 'minutes' or (kind, n) == ('daily', 1))
+                                authorized = supported and prefix == 'NASDAQ' and (kind, n) == ('minutes', 15) and input_symbol == 'NASDAQ:TQQQ'
+                                assert scope['supportedHost'] == supported
+                                assert scope['alertHost'] == authorized
+                                assert scope['alertsAllowed'] == (authorized and enabled)
+                                assert scope['csvMode'] == (authorized and debug)
+                                cases += 1
+    assert 'if barstate.isfirst and not supportedHost' in text
+    assert 'enableAlerts = input.bool(false,' in text
+    return cases
+
+
+def audit():
+    p, c, u = (path.read_text() for path in (PROD, COMP, UNIFIED))
+    assert old.region(p) == old.region(c) == old.region(u)
+    assert old.region(u).startswith(old.ID)
+    close.audit(p, True)
+    close.audit(c, False)
+    # All Production numeric plots keep the exact expression, title, precision
+    # and constant styling, except for visibility and the supported-host CSV gate.
+    expected = []
+    for line in calls(p, 'plot'):
+        line = line.replace('debugParityMode and canonicalRow', 'csvMode and canonicalRow')
+        line = line.replace('plot(debugMode and ', 'plot(csvMode and ')
+        if 'display=' not in line:
+            line = line[:-1] + ', display=showTargetPane ? display.all : display.data_window)'
+        expected.append(line)
+    actual = calls(u, 'plot')
+    extra = [
+        'plot(showSMA130 and not splitSync ? b.sma : na, "SMA130", color=color.blue, linewidth=2, force_overlay=true)',
+        'plot(b.mature ? b.retYear * 100 : na, "performance_1y_pct", display=display.data_window)',
+        'plot(b.mature ? b.retQuarter * 100 : na, "performance_3m_pct", display=display.data_window)',
+    ]
+    assert sorted(actual) == sorted(expected + extra)
+    markers = [s.replace(' and markRow and weight > weight[1]', ' and publish and b.target > priorTarget')
+                .replace(' and markRow and weight < weight[1]', ' and publish and b.target < priorTarget')
+                .replace(' and markRow and ', ' and publish and ') for s in calls(c, 'plotshape')]
+    assert calls(u, 'plotshape') == markers
+    assert calls(u, 'bgcolor') == calls(c, 'bgcolor')
+    stripped = re.sub(r'//[^\n]*', '', u)
+    count = len(re.findall(r'\b(plot\w*|alertcondition|fill|barcolor|bgcolor)\s*\(', stripped))
+    assert count == len(actual) + len(markers) + len(calls(u, 'bgcolor')) == 49 <= 50
+    assert re.findall(r'flags \+= b\.(\w+) \? (\d+) : 0', u) == [(k, str(1 << i)) for i, k in enumerate(close.BITS)]
+    assert 'int flags = 4194304' in u
+    # The two alert paths may differ from Production only in the master gate.
+    def alerts(t):
+        return t.split('// Separate channels', 1)[1].split('// CSV schema', 1)[0]
+    assert alerts(u).replace('if alertsAllowed and barstate.isrealtime', 'if barstate.isrealtime') == alerts(p)
+    assert len(re.findall(r'\balert\(', stripped)) == 2
+    assert len(re.findall(r'\brequest\.\w+\(', stripped)) == len(re.findall(r'\brequest\.\w+\(', re.sub(r'//[^\n]*', '', p)))
+    return dict(
+        shared_sha256=hashlib.sha256(old.region(u).encode()).hexdigest(),
+        unified_sha256=hashlib.sha256(UNIFIED.read_bytes()).hexdigest(),
+        plot_count_static=count, plot=len(actual), plotshape=len(markers),
+        bgcolor=len(calls(u, 'bgcolor')), plot_headroom=64-count,
+        host_guard_cases=host_test(u), csv_schema_fields=len(old.COLUMNS),
+        original_production_plot_expressions_preserved=True,
+        alert_logic_preserved_with_host_and_opt_in_gate=True,
+        TradingView='NOT RUN',
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--frozen', action='store_true', help='requires private frozen research references')
+    args = parser.parse_args()
+    result = audit()
+    if args.frozen:
+        market = old.load()
+        # Replay the actual unified source, not a hand-written parallel engine.
+        old.step, old.defaults = old.compile_step(old.region(UNIFIED.read_text()))
+        for mode in ('long', 'actual'):
+            df = old.run(market, mode == 'actual')
+            result[mode] = old.verify(df, mode)
+            result[mode+'_csv'] = close.roundtrip(df)
+        helpers = close.compile_helpers(UNIFIED.read_text())
+        result['calendar_sessions'] = close.calendar_test(market, helpers)
+        result['split_scalars'] = close.split_test(market.iloc[-1500:].reset_index(drop=True), helpers)
+        close.virtual_test(market.iloc[-1500:].reset_index(drop=True), helpers)
+        result['virtual_preview_and_vix_boundary'] = 'PASS'
+    else:
+        result['frozen_reference'] = 'NOT RUN (private inputs not bundled)'
+    print(json.dumps(result, indent=2))
+
+
+if __name__ == '__main__':
+    main()
