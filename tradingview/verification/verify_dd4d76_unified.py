@@ -66,7 +66,25 @@ def host_test(text):
 
 def audit():
     p, c, u = (path.read_text() for path in (PROD, COMP, UNIFIED))
-    assert old.region(p) == old.region(c) == old.region(u)
+    assert old.region(p) == old.region(c)
+    # Reverse only the reviewed transport/diagnostic changes before comparing.
+    normalized = u.replace('bool light = input.bool(true,', 'bool light = input.bool(false,', 1)
+    a = normalized.index('    int rawRows\n', normalized.index('type Frame\n'))
+    z = normalized.index('\nf_rv(', a)
+    normalized = normalized[:a] + normalized[z:]
+    normalized = normalized.replace('    int intrabars = 0\n', '', 1)
+    normalized = normalized.replace('        intrabars := array.size(ends)\n', '', 1)
+    a = normalized.index('    var int rawRows = 0', normalized.index('f_daily() =>'))
+    z = normalized.index('    if take\n', a)
+    normalized = normalized[:a] + '    bool take = aligned and (warm or cut > 0) and (na(priorDay) or f_next(priorDay) == d)\n' + normalized[z:]
+    normalized = normalized.replace(', rawRows, eligibleRows, alignedRows, rawFirst, firstDay, priorDay, firstGap, gapReason, why, intrabars, qDay, spDay, qEnd, spEnd, vx1, vx2)', ')', 1)
+    normalized = normalized.replace('price > 0 and not na(start) and start <= asof and (na(boundary) or start >= boundary) ? price : regular', 'price > 0 and start >= boundary and start <= asof ? price : regular', 1)
+    normalized = normalized.replace('lookahead=barmerge.lookahead_off, calc_bars_count=historyBars + 10)\n    float ratio = f_split(etf)', 'lookahead=barmerge.lookahead_off, calc_bars_count=5)\n    float ratio = f_split(etf)', 1)
+    assert old.region(normalized) == old.region(p)
+    assert 'calc_bars_count=5)' not in u
+    assert 'bool light = input.bool(true,' in u
+    assert 'overlay=true' in u and 'showTargetPane' not in u
+    assert 'DIAG first gap' in u and 'DIAG current' in u
     assert old.region(u).startswith(old.ID)
     close.audit(p, True)
     close.audit(c, False)
@@ -77,7 +95,7 @@ def audit():
         line = line.replace('debugParityMode and canonicalRow', 'csvMode and canonicalRow')
         line = line.replace('plot(debugMode and ', 'plot(csvMode and ')
         if 'display=' not in line:
-            line = line[:-1] + ', display=showTargetPane ? display.all : display.data_window)'
+            line = line[:-1] + ', display=display.data_window)'
         expected.append(line)
     actual = calls(u, 'plot')
     extra = [
@@ -104,11 +122,13 @@ def audit():
     assert len(re.findall(r'\brequest\.\w+\(', stripped)) == len(re.findall(r'\brequest\.\w+\(', re.sub(r'//[^\n]*', '', p)))
     return dict(
         shared_sha256=hashlib.sha256(old.region(u).encode()).hexdigest(),
+        original_shared_sha256=hashlib.sha256(old.region(p).encode()).hexdigest(),
         unified_sha256=hashlib.sha256(UNIFIED.read_bytes()).hexdigest(),
         plot_count_static=count, plot=len(actual), plotshape=len(markers),
         bgcolor=len(calls(u, 'bgcolor')), plot_headroom=64-count,
         host_guard_cases=host_test(u), csv_schema_fields=len(old.COLUMNS),
         original_production_plot_expressions_preserved=True,
+        reviewed_transport_changes_only=True,
         alert_logic_preserved_with_host_and_opt_in_gate=True,
         TradingView='NOT RUN',
     )

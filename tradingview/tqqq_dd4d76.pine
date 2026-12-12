@@ -1,5 +1,5 @@
 //@version=6
-indicator("TQQQ dd4d76 · TQQQ close", overlay=false, precision=12, dynamic_requests=true)
+indicator("TQQQ dd4d76 · TQQQ close", overlay=true, precision=12, dynamic_requests=true)
 symQQQ = input.symbol("NASDAQ:QQQ", "QQQ symbol")
 symSPY = input.symbol("AMEX:SPY", "SPY symbol")
 symTQQQ = input.symbol("NASDAQ:TQQQ", "TQQQ symbol")
@@ -8,7 +8,6 @@ debugParityMode = input.bool(false, "Debug / Parity mode")
 showTransitionMarkers = input.bool(true, "Show official transition markers")
 showSMA130 = input.bool(true, "Show SMA130 on chart")
 showContrarianBackground = input.bool(false, "Show contrarian active background")
-showTargetPane = input.bool(true, "Show target lines in lower pane")
 enableAlerts = input.bool(false, "Enable alerts (NASDAQ:TQQQ 15m only)")
 sendDailyCloseConfirmation = input.bool(true, "Send daily close confirmation")
 sendPreview = input.bool(true, "Send provisional target changes")
@@ -350,7 +349,7 @@ f_step(Book p, int stamp, float px, float vx, float vx2, float fast, float slow,
 // trading dates. All clocks (including early closes) use New York wall time.
 // Optional limited-history profile. Set identically on both indicators.
 // A fixed boundary avoids reclassifying an Official as warmup every day.
-bool light = input.bool(false, "Basic · daily VIX warmup before 2026-09-21 UTC")
+bool light = input.bool(true, "Basic · daily VIX warmup before 2026-09-21 UTC")
 int exactFrom = light ? timestamp("UTC", 2026, 9, 21, 0, 0) : 0
 int historyBars = light ? 1350 : 1850
 const int DAY = 86400000
@@ -436,6 +435,22 @@ type Frame
     float priorQ
     float priorS
     bool unitsOk
+    int rawRows
+    int eligibleRows
+    int alignedRows
+    int rawFirst
+    int acceptedFirst
+    int lastGood
+    int firstGap
+    string gapReason
+    string currentReason
+    int intrabars
+    int qDay
+    int spDay
+    int qEnd
+    int spEnd
+    float vx1
+    float vx2
 
 f_rv(float r, float total, float squares, int n) =>
     float mean = (total + r) / n
@@ -472,8 +487,10 @@ f_daily() =>
     int d = time_tradingday
     bool warm = d < exactFrom
     float cut = na
+    int intrabars = 0
     if not warm
         [ends, prints] = request.security_lower_tf(symVIX, "15", [time_close, close], calc_bars_count=light ? 75000 : 100000)
+        intrabars := array.size(ends)
         int at = array.indexof(ends, time_close)
         cut := at >= 0 and at == array.lastindexof(ends, time_close) ? array.get(prints, at) : na
     // Match by equity date, never by VIX array offset. No same-day daily VIX.
@@ -490,7 +507,33 @@ f_daily() =>
     var int firstPrev = na
     var int priorDay = na
     var Book saved = Book.new()
-    bool take = aligned and (warm or cut > 0) and (na(priorDay) or f_next(priorDay) == d)
+    var int rawRows = 0
+    var int eligibleRows = 0
+    var int alignedRows = 0
+    var int rawFirst = na
+    var int firstGap = na
+    var string gapReason = ""
+    rawRows += 1
+    if na(rawFirst)
+        rawFirst := d
+    bool available = aligned and (warm or cut > 0)
+    if aligned
+        alignedRows += 1
+    if available
+        eligibleRows += 1
+    bool consecutive = na(priorDay) or f_next(priorDay) == d
+    bool take = available and consecutive
+    string why = ""
+    why += (qDay != d or spDay != d or na(qDay) or na(spDay)) ? "ETF_DATE " : ""
+    why += (na(qEnd) or na(spEnd) or qEnd != time_close or spEnd != time_close or time_close != f_end(d)) ? "END_TIME " : ""
+    why += (na(close) or na(q) or na(sp) or close <= 0 or q <= 0 or sp <= 0) ? "ETF_PRICE " : ""
+    why += (na(vx1) or na(vx2) or vx1 <= 0 or vx2 <= 0) ? "VIX_HISTORY " : ""
+    why += not unitsOk ? "SPLIT " : ""
+    why += not warm and (na(cut) or cut <= 0) ? "VIX_CUT " : ""
+    why += not consecutive ? "DATE_GAP " : ""
+    if not na(priorDay) and not take and na(firstGap)
+        firstGap := d
+        gapReason := why
     if take
         n += 1
         if n == 1
@@ -542,7 +585,7 @@ f_daily() =>
     Book result = warm ? Book.new() : saved.copy()
     result.rows := n
     result.stale := not take and n > 0
-    Frame.new(result, w, cut, vx2, aligned and not warm, close[1], q[1], sp[1], unitsOk)
+    Frame.new(result, w, cut, vx2, aligned and not warm, close[1], q[1], sp[1], unitsOk, rawRows, eligibleRows, alignedRows, rawFirst, firstDay, priorDay, firstGap, gapReason, why, intrabars, qDay, spDay, qEnd, spEnd, vx1, vx2)
 
 f_reason(int code) =>
     switch code
@@ -672,7 +715,7 @@ bool publish = canonicalRow and b.mature and not stale and not na(storedDay[1])
 bool changed = b.target != priorTarget
 // Keep the last regular close until a genuinely newer extended bar exists.
 f_last(float price, int start, float regular, int boundary, int asof) =>
-    price > 0 and start >= boundary and start <= asof ? price : regular
+    price > 0 and not na(start) and start <= asof and (na(boundary) or start >= boundary) ? price : regular
 
 float pt = f_last(tNow, tStart, committed.t, committed.ends, clockMs)
 float pq = f_last(qNow, qStart, committed.q, committed.ends, clockMs)
@@ -681,7 +724,7 @@ float pv = f_last(vNow, vStart, b.vix, committed.ends, clockMs)
 // Independently re-read the same regular session, including during a live
 // rollover. Feed disagreement only suspends Preview, it never creates a split.
 f_mixed(simple string etf, float anchor, float px, int stamp, int floorHour) =>
-    [rd, rp, prevDay, prevPx] = request.security(ticker.modify(etf, session.regular, adjustment.splits), "1D", [time_tradingday, close, time_tradingday[1], close[1]], lookahead=barmerge.lookahead_off, calc_bars_count=5)
+    [rd, rp, prevDay, prevPx] = request.security(ticker.modify(etf, session.regular, adjustment.splits), "1D", [time_tradingday, close, time_tradingday[1], close[1]], lookahead=barmerge.lookahead_off, calc_bars_count=historyBars + 10)
     float ratio = f_split(etf)
     varip int eventDay = na
     varip float action = 1.0
@@ -738,11 +781,11 @@ bool debugMode = debugParityMode
 bool csvMode = debugParityMode and alertHost
 bool visualOnly = not alertsAllowed
 plot(showSMA130 and not splitSync ? b.sma : na, "SMA130", color=color.blue, linewidth=2, force_overlay=true)
-plot((b.mature or (csvMode and canonicalRow)) ? b.base : na, "D-base target exposure", color=color.blue, linewidth=2, display=showTargetPane ? display.all : display.data_window)
-plot((b.mature or (csvMode and canonicalRow)) ? b.target : na, "Official confirmed target", color=color.orange, linewidth=3, display=showTargetPane ? display.all : display.data_window)
-plot(live ? candidate.target : na, "Live provisional target", color=color.aqua, linewidth=3, display=showTargetPane ? display.all : display.data_window)
-plot((b.mature or (csvMode and canonicalRow)) ? b.applied * 100 : na, "Applied %", color=color.gray, style=plot.style_stepline, display=showTargetPane ? display.all : display.data_window)
-plot((b.mature or (csvMode and canonicalRow)) ? b.exposure * 100 : na, "Marked exposure %", color=color.teal, display=showTargetPane ? display.all : display.data_window)
+plot((b.mature or (csvMode and canonicalRow)) ? b.base : na, "D-base target exposure", color=color.blue, linewidth=2, display=display.data_window)
+plot((b.mature or (csvMode and canonicalRow)) ? b.target : na, "Official confirmed target", color=color.orange, linewidth=3, display=display.data_window)
+plot(live ? candidate.target : na, "Live provisional target", color=color.aqua, linewidth=3, display=display.data_window)
+plot((b.mature or (csvMode and canonicalRow)) ? b.applied * 100 : na, "Applied %", color=color.gray, style=plot.style_stepline, display=display.data_window)
+plot((b.mature or (csvMode and canonicalRow)) ? b.exposure * 100 : na, "Marked exposure %", color=color.teal, display=display.data_window)
 plot(b.mature ? b.retYear * 100 : na, "performance_1y_pct", display=display.data_window)
 plot(b.mature ? b.retQuarter * 100 : na, "performance_3m_pct", display=display.data_window)
 plotshape(showTransitionMarkers and publish and b.target > priorTarget, "Position increased", shape.circle, location.belowbar, color.lime, size=size.tiny, force_overlay=true)
@@ -846,13 +889,13 @@ string corner = switch tablePositionOption
     "Bottom Right" => position.bottom_right
     => position.top_right
 string fontSize = tableSizeOption == "Tiny" ? size.tiny : tableSizeOption == "Small" ? size.small : size.normal
-var table panel = table.new(corner, 2, 27, border_width=1)
+var table panel = table.new(corner, 2, 38, border_width=1)
 if barstate.islast
     color slate = color.rgb(42, 51, 67)
     color warn = color.rgb(165, 71, 32)
     color ok = color.rgb(11, 104, 95)
     bool ready = b.mature
-    string status = stale ? "STALE · 날짜 확인" : not ready ? "5Y WARMUP · " + str.tostring(hasFrame ? readyFrame.book.rows : 0) : f_date(b.day)
+    string status = not ready ? "NOT READY · " + str.tostring(hasFrame ? readyFrame.book.rows : 0) : stale ? "STALE · 날짜 확인" : f_date(b.day)
     f_row(panel, 0, "dd4d76", visualOnly ? "VISUAL ONLY · TQQQ CLOSE" : "ALERT READY · TQQQ CLOSE", slate, fontSize)
     f_row(panel, 1, "공식일", status, stale or not ready ? warn : ok, fontSize)
     f_row(panel, 2, "PREVIEW " + f_date(targetDay), splitSync ? "SPLIT SYNC" : live ? f_pct(candidate.target) + " · " + f_reason(candidate.reason) : "—", splitSync or (live and candidate.target != b.target) ? warn : slate, fontSize)
@@ -861,10 +904,10 @@ if barstate.islast
     f_row(panel, 5, "상태 / 사유", ready ? f_reason(b.reason) : "—", slate, fontSize)
     f_row(panel, 6, "Runner / Release", (b.runner == 2 ? "RUNNER" : b.runner == 1 ? "1/2" : "OFF") + (b.releasing ? " · PENDING " + str.tostring(b.age) : ""), b.runner == 2 ? warn : slate, fontSize)
     f_row(panel, 7, "Contrarian", b.active ? "ON · Grace " + str.tostring(b.grace) + "/3" : "OFF · " + str.tostring(b.streak) + "/3", b.active ? warn : slate, fontSize)
-    f_row(panel, 8, "R4", f_gate(b), b.gate or b.deferred ? warn : ok, fontSize)
+    f_row(panel, 8, "R4", ready ? f_gate(b) : "NOT READY", b.gate or b.deferred ? warn : ok, fontSize)
     f_row(panel, 9, "다음 종가", ready and not stale ? f_intent(b) : "—", b.pending == 2 ? warn : slate, fontSize)
     f_row(panel, 10, "CT1 / 진입 종가", b.stopped ? "손절 · 잠금" : b.locked ? "재진입 잠금" : na(b.mark) ? "—" : str.tostring(b.mark, "#.####"), b.locked ? warn : slate, fontSize)
-    f_row(panel, 11, "Hard risk / VIX", (b.hard ? "ON" : "OFF") + " / " + str.tostring(b.vix, "#.##"), b.hard ? warn : slate, fontSize)
+    f_row(panel, 11, "Hard risk / VIX", ready ? (b.hard ? "ON" : "OFF") + " / " + str.tostring(b.vix, "#.##") : "NOT READY", b.hard ? warn : slate, fontSize)
     f_row(panel, 12, "RV20 / RV40", f_pct(100 * b.rv20) + " / " + f_pct(100 * b.rv40), b.volRisk ? warn : slate, fontSize)
     f_row(panel, 13, "TQQQ / SMA130", str.tostring(b.price, "#.####") + " / " + str.tostring(b.sma, "#.####"), slate, fontSize)
     f_row(panel, 14, "Cheap / Ratio", (b.cheap ? "YES" : "NO") + " / " + f_pct(100 * b.price / b.sma), slate, fontSize)
@@ -884,3 +927,19 @@ if barstate.islast
     f_row(panel, 24, "호스트 / ETF", hostInfo + (skew ? " · 시각 불일치" : ""), skew or timeframe.isdaily ? warn : slate, fontSize)
     f_row(panel, 25, "초기화", light ? "일봉 사용 · 2026-09-21부터 마감 분봉" : "마감 분봉", light ? warn : slate, fontSize)
     f_row(panel, 26, "판단 ET / R4 분모", ready ? str.format_time(committed.ends, "HH:mm", NY) + " / " + str.tostring(decisionDenom, "#.##") : "—", slate, fontSize)
+    if hasFrame and (debugMode or not ready or stale or splitSync)
+        f_row(panel, 27, "DIAG raw / aligned", str.tostring(readyFrame.rawRows) + " / " + str.tostring(readyFrame.alignedRows), warn, fontSize)
+        f_row(panel, 28, "DIAG valid / taken", str.tostring(readyFrame.eligibleRows) + " / " + str.tostring(readyFrame.book.rows), warn, fontSize)
+        f_row(panel, 29, "DIAG history first", f_date(readyFrame.rawFirst), slate, fontSize)
+        f_row(panel, 30, "DIAG accepted first", f_date(readyFrame.acceptedFirst), slate, fontSize)
+        f_row(panel, 31, "DIAG last good / row", f_date(readyFrame.lastGood) + " / " + f_date(readyFrame.win.day), slate, fontSize)
+        f_row(panel, 32, "DIAG first gap", f_date(readyFrame.firstGap) + " " + readyFrame.gapReason, warn, fontSize)
+        f_row(panel, 33, "DIAG current", readyFrame.currentReason == "" ? "OK" : readyFrame.currentReason, warn, fontSize)
+        f_row(panel, 34, "DIAG VIX bars / cut", str.tostring(readyFrame.intrabars) + " / " + str.tostring(readyFrame.decision, "#.##"), slate, fontSize)
+        f_row(panel, 35, "DIAG VIX prev1 / 2", str.tostring(readyFrame.vx1, "#.##") + " / " + str.tostring(readyFrame.vx2, "#.##"), slate, fontSize)
+        f_row(panel, 36, "DIAG QQQ / SPY day", f_date(readyFrame.qDay) + " / " + f_date(readyFrame.spDay), slate, fontSize)
+        f_row(panel, 37, "DIAG ends ET T/Q/S", str.format_time(readyFrame.win.ends, "HH:mm", NY) + " / " + str.format_time(readyFrame.qEnd, "HH:mm", NY) + " / " + str.format_time(readyFrame.spEnd, "HH:mm", NY), slate, fontSize)
+    else if not hasFrame
+        f_row(panel, 27, "DIAG", "NO DAILY FRAME", warn, fontSize)
+    else
+        table.clear(panel, 0, 27, 1, 37)
