@@ -1,46 +1,6 @@
 package com.fortq.wittq
 
-import java.security.MessageDigest
-import java.time.LocalDate
-
 const val STRATEGY_ID = "dd4d76c3ff2b7762528c0b0c08df892eeddfbf51c0ac9f6d7a979c0ff86b3ab4"
-internal val actualStart: LocalDate = LocalDate.of(2010, 2, 11)
-
-internal fun ByteArray.sha256() = MessageDigest.getInstance("SHA-256").digest(this)
-    .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
-
-/** 243 previous sessions for SMA200 + 45-day slope, and Wilder state at their first close. */
-internal data class Warmup(val history: List<Dd4d76Bar>, val gain: Double, val loss: Double) {
-    companion object {
-        const val FILE = "dd4d76-v1.seed"
-        private const val HASH = "37bba756ddb5ae5537792d87e7e6e0d3cadf04527ac9059e18ba7950b981523d"
-
-        fun parse(bytes: ByteArray): Warmup {
-            require(bytes.sha256() == HASH) { "dd4d76 초기 자료 버전 또는 해시 오류" }
-            val lines = bytes.decodeToString().trimEnd().lines()
-            val (_, gain, loss) = lines.first().split(',')
-            val bars = lines.drop(1).map { line ->
-                val (date, q, t, s, v) = line.split(',')
-                Dd4d76Bar(LocalDate.parse(date), q.toDouble(), t.toDouble(), s.toDouble(), v.toDouble())
-            }
-            return Warmup(bars, gain.toDouble(), loss.toDouble())
-        }
-    }
-
-    fun replay(actual: List<Dd4d76Bar>): Dd4d76ReplayResult {
-        val first = actual.first()
-        val reference = history.last()
-        require(first.date.isEqual(actualStart) && first.date.isEqual(reference.date))
-        // Normalize prehistory to the device's split units using the common first session.
-        val q = first.qqqClose / reference.qqqClose
-        val t = first.tqqqClose / reference.tqqqClose
-        val s = first.spyClose / reference.spyClose
-        val prior = history.dropLast(1).map {
-            it.copy(qqqClose = it.qqqClose * q, tqqqClose = it.tqqqClose * t, spyClose = it.spyClose * s)
-        }
-        return Dd4d76Replay.replay(prior + actual, prior.size, gain * q to loss * q)
-    }
-}
 
 internal object Dd4d76Replay {
     /** Base indicators use common prehistory. Overlay and account start fresh in each context. */

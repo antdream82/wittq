@@ -123,7 +123,8 @@ class SoftRunner17dHistoryStore private constructor(context: Context) :
         db.beginTransaction()
         try {
             for (bar in bars) {
-                if (insertBar(db, canonicalSymbol, bar, sourceRange, fetchedAtMillis)) changed += 1
+                check(insertBar(db, canonicalSymbol, bar, sourceRange, fetchedAtMillis))
+                changed += 1
             }
             db.setTransactionSuccessful()
         } finally {

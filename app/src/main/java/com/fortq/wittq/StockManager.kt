@@ -29,6 +29,8 @@ data class YahooQuote(val close: List<Double?>)
 data class YahooMeta(
     val regularMarketPrice: Double,
     val previousClose: Double,
+    val regularMarketTime: Long? = null,
+    val marketState: String? = null,
 )
 
 data class MarketData(
@@ -36,6 +38,8 @@ data class MarketData(
     val prevClose: Double,
     val history: List<Double>,
     val timestamps: List<Long> = emptyList(),
+    val regularMarketTimeMillis: Long? = null,
+    val marketState: String? = null,
 )
 
 data class CachedMarketData(
@@ -52,6 +56,7 @@ interface YahooApiService {
     ): YahooResponse
 
     @GET("v8/finance/chart/{symbol}")
+    @retrofit2.http.Headers("Cache-Control: no-cache")
     suspend fun getHistoryPeriod(
         @Path("symbol") symbol: String,
         @Query("period1") period1: Long,
@@ -185,6 +190,8 @@ object StockApiEngine {
         if (pairedHistory.isEmpty()) return null
         return MarketData(
             currentPrice = result.meta.regularMarketPrice,
+            regularMarketTimeMillis = result.meta.regularMarketTime?.times(1000L),
+            marketState = result.meta.marketState,
             prevClose = result.meta.previousClose,
             history = pairedHistory.map { it.second },
             timestamps = pairedHistory.map { it.first },
@@ -198,13 +205,13 @@ object StockApiEngine {
         interval: String = "1d",
     ): List<Double> = fetchMarketData(context, symbol, range, interval)?.history ?: emptyList()
 
-    /**
-     * Explicit period based daily history. This is used for the one-time strategy
-     * bootstrap because Yahoo may coarsen very long `range=max` requests even when
-     * interval=1d is supplied. Period bounds keep daily granularity deterministic.
-     * The resulting history is persisted by the shared SQLite store, so this call
-     * is not part of normal recurring refreshes.
-     */
+    // Only secondary widgets consume this cache. Official quotes always come from the network.
+    internal fun publishSyncedQuote(context: Context, symbol: String, data: MarketData, now: Long) {
+        val recent = data.copy(history = data.history.takeLast(30), timestamps = data.timestamps.takeLast(30))
+        writeCachedMarketData(context, symbol, "1d", "sync", recent, now)
+    }
+
+    /** Explicit bounds preserve daily granularity and bypass range caches and stale fallback. */
     suspend fun fetchMarketDataPeriod(
         context: Context,
         symbol: String,
@@ -214,7 +221,7 @@ object StockApiEngine {
     ): MarketData? = symbolLock(
         symbol,
         interval,
-        "period:$period1EpochSec:$period2EpochSec",
+        "period",
     ).withLock {
         try {
             val response = service.getHistoryPeriod(
@@ -225,7 +232,7 @@ object StockApiEngine {
             )
             val data = parseMarketData(response)
             if (data == null) {
-                setLastError(context, "Yahoo $symbol period bootstrap failed: no valid daily bars")
+                setLastError(context, "Yahoo $symbol daily sync failed: no valid daily bars")
                 return@withLock null
             }
             markNetworkFetch(context)
@@ -242,7 +249,7 @@ object StockApiEngine {
             Log.e("API_ERROR", "Yahoo $symbol/$interval explicit-period: ${e.message}", e)
             setLastError(
                 context,
-                "Yahoo $symbol period bootstrap failed: ${e.message ?: "unknown error"}",
+                "Yahoo $symbol daily sync failed: ${e.message ?: "unknown error"}",
             )
             null
         }

@@ -80,7 +80,7 @@ class StockUpdateWorker(
                 autoSuccessorScheduled = true
             }
 
-            if (e !is MissingWarmup) scheduleRepairRetry(context)
+            scheduleRepairRetry(context)
             AutoRefreshScheduler.recordWidgetUpdate(context)
             StockWidget().updateAll(context)
             AGTQWidget().updateAll(context)

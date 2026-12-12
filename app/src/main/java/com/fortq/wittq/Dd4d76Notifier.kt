@@ -32,6 +32,17 @@ object Dd4d76Notifier {
     internal fun changed(priorDate: String?, date: String, prior: Double, target: Double, preview: Boolean = false) =
         priorDate != null && (date > priorDate || preview && date == priorDate) && !sameRatio(prior, target)
 
+    internal fun officialEvent(priorDate: String?, prior: Double, snapshot: Dd4d76AppSnapshot): String? {
+        val date = snapshot.officialDate.toString()
+        if (snapshot.stale || priorDate == null || date <= priorDate) return null
+        val signal = snapshot.official
+        return listOfNotNull(
+            "목표 변경".takeIf { !sameRatio(prior, signal.finalTarget) },
+            "R4 매수 차단 해제".takeIf { snapshot.previousR4 && !signal.r4 },
+            "다음 종가 추가 매수 예정".takeIf { signal.pending?.catchup == true },
+        ).joinToString(" · ").ifEmpty { null }
+    }
+
     @Synchronized
     fun process(context: Context, snapshot: Dd4d76AppSnapshot) {
         if (snapshot.stale) return
@@ -54,17 +65,17 @@ object Dd4d76Notifier {
         }
 
         if (priorOfficialDate != officialDate) {
-            if (changed(priorOfficialDate, officialDate, priorOfficial, snapshot.official.finalTarget)) {
+            officialEvent(priorOfficialDate, priorOfficial, snapshot)?.let { event ->
                 notify(
                     context = context,
                     channelId = OFFICIAL_CHANNEL,
                     notificationId = OFFICIAL_NOTIFICATION_ID,
-                    title = "dd4d76 다음 종가 목표 변경",
+                    title = "dd4d76 $event",
                     shortText = "${ratioLabel(priorOfficial)} → ${ratioLabel(snapshot.official.finalTarget)}",
                     body = buildString {
                         append("${ratioLabel(priorOfficial)} → ${ratioLabel(snapshot.official.finalTarget)}")
-                        append("\n${snapshot.official.reason.label}")
-                        append("\nR4 ${snapshot.official.gateLabel()} · 모의 체결 전 목표")
+                        append("\n$event · ${snapshot.official.reason.label}")
+                        append("\nR4 ${snapshot.official.gateLabel()} · 다음 종가 목표")
                         append("\n공식일: ${snapshot.officialDate}")
                     },
                     highPriority = true,

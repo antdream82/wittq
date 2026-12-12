@@ -103,6 +103,7 @@ fun PriceInputScreen() {
             requestExactAlarmIfNeeded()
         }
         AutoRefreshScheduler.scheduleStock(context)
+        if (Dd4d76SnapshotStore.read(context)?.stale != false) AutoRefreshScheduler.ensureStockNow(context)
     }
 
     DisposableEffect(context) {
@@ -127,41 +128,6 @@ fun PriceInputScreen() {
 
     var avgPrice by remember { mutableStateOf(prefs.getFloat("user_avg_price", 50.0f).toString()) }
     var selectedPos by remember { mutableStateOf(prefs.getString("user_position", "TQQQ") ?: "TQQQ") }
-    val scope = rememberCoroutineScope()
-    val seedFile = remember { java.io.File(context.noBackupFilesDir, Warmup.FILE) }
-    var seedPresent by remember { mutableStateOf(seedFile.isFile) }
-    val importSeed = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch {
-            val result = runCatching {
-                withContext(Dispatchers.IO) {
-                    val bytes = requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
-                        val output = java.io.ByteArrayOutputStream()
-                        val buffer = ByteArray(4096)
-                        while (true) {
-                            val n = input.read(buffer)
-                            if (n < 0) break
-                            require(output.size() + n <= 65536)
-                            output.write(buffer, 0, n)
-                        }
-                        output.toByteArray()
-                    }
-                    Warmup.parse(bytes)
-                    val temp = java.io.File.createTempFile("warmup", ".tmp", context.noBackupFilesDir)
-                    try {
-                        temp.writeBytes(bytes)
-                        check(temp.renameTo(seedFile))
-                    } finally {
-                        temp.delete()
-                    }
-                }
-            }
-            seedPresent = seedFile.isFile
-            if (result.isSuccess) AutoRefreshScheduler.refreshStockNow(context)
-            Toast.makeText(context, if (result.isSuccess) "초기 자료 확인 완료" else
-                "가져오기 실패 · dd4d76-v1.seed 파일을 확인하세요", Toast.LENGTH_LONG).show()
-        }
-    }
-
     val posOptions = listOf("TQQQ", "CASH")
     val isCashSelected = selectedPos == "CASH"
     var isUpdating by remember { mutableStateOf(false) }
@@ -305,12 +271,10 @@ fun PriceInputScreen() {
         Spacer(modifier = Modifier.height(24.dp))
 
         Text("TQQQ · dd4d76c3ff2b", fontWeight = FontWeight.Bold)
-        Text("과열 SMA210 · 역추세 SMA130 · 쿨다운 14일 · 다음 거래일 종가 모의 체결")
-        Text("기기 시세 기준 · 초기 자료는 이용 권한이 있는 경우에만 불러오세요.")
-        TextButton(onClick = { importSeed.launch(arrayOf("*/*")) }) {
-            Text(if (seedPresent) "초기 자료 등록됨 · 다시 불러오기" else "dd4d76-v1.seed 불러오기")
-        }
-        val snapshot = remember(schedulerStatusVersion, seedPresent) { Dd4d76SnapshotStore.read(context) }
+        Text("과열 SMA210 · 역추세 SMA130 · 쿨다운 14일 · 다음 거래일 종가 기준")
+        Text("최초 5년 일봉 · 이후 저장 이력 누적")
+        val revision by Dd4d76SnapshotStore.revision.collectAsState()
+        val snapshot = remember(schedulerStatusVersion, revision) { Dd4d76SnapshotStore.read(context) }
         if (snapshot != null) {
             Text(snapshot.statusMessage, color = if (snapshot.stale) MaterialTheme.colorScheme.error
                 else MaterialTheme.colorScheme.onSurface)
@@ -322,8 +286,11 @@ fun PriceInputScreen() {
             if (snapshot.previewDate != null) {
                 Text("PREVIEW ${snapshot.previewDate} · 예상 목표 ${Dd4d76Notifier.ratioLabel(snapshot.previewTarget)}")
             }
-        } else if (seedPresent) {
+        } else {
             Text(Dd4d76SnapshotStore.getError(context) ?: "공식 시세 확인 대기")
+        }
+        TextButton(onClick = { AutoRefreshScheduler.refreshStockNow(context) }) {
+            Text("지금 시세 갱신")
         }
 
         Button(

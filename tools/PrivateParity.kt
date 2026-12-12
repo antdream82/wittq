@@ -2,11 +2,48 @@ package com.fortq.wittq
 
 import java.io.File
 import java.time.LocalDate
-import java.time.ZoneId
+import java.security.MessageDigest
 import java.time.temporal.ChronoUnit
 import java.util.zip.GZIPInputStream
 import kotlin.math.abs
 import kotlin.math.pow
+
+internal val actualStart: LocalDate = LocalDate.of(2010, 2, 11)
+
+internal fun ByteArray.sha256() = MessageDigest.getInstance("SHA-256").digest(this)
+    .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+
+/** 243 previous sessions for SMA200 + 45-day slope, and Wilder state at their first close. */
+internal data class Warmup(val history: List<Dd4d76Bar>, val gain: Double, val loss: Double) {
+    companion object {
+        private const val HASH = "37bba756ddb5ae5537792d87e7e6e0d3cadf04527ac9059e18ba7950b981523d"
+
+        fun parse(bytes: ByteArray): Warmup {
+            require(bytes.sha256() == HASH) { "dd4d76 초기 자료 버전 또는 해시 오류" }
+            val lines = bytes.decodeToString().trimEnd().lines()
+            val (_, gain, loss) = lines.first().split(',')
+            val bars = lines.drop(1).map { line ->
+                val (date, q, t, s, v) = line.split(',')
+                Dd4d76Bar(LocalDate.parse(date), q.toDouble(), t.toDouble(), s.toDouble(), v.toDouble())
+            }
+            return Warmup(bars, gain.toDouble(), loss.toDouble())
+        }
+    }
+
+    fun replay(actual: List<Dd4d76Bar>): Dd4d76ReplayResult {
+        val first = actual.first()
+        val reference = history.last()
+        require(first.date.isEqual(actualStart) && first.date.isEqual(reference.date))
+        // Normalize prehistory to the reference split units using the common first session.
+        val q = first.qqqClose / reference.qqqClose
+        val t = first.tqqqClose / reference.tqqqClose
+        val s = first.spyClose / reference.spyClose
+        val prior = history.dropLast(1).map {
+            it.copy(qqqClose = it.qqqClose * q, tqqqClose = it.tqqqClose * t, spyClose = it.spyClose * s)
+        }
+        return Dd4d76Replay.replay(prior + actual, prior.size, gain * q to loss * q)
+    }
+}
 
 /** Local-only verifier. The pinned CSV files contain no quoted commas. */
 fun main(args: Array<String>) {
@@ -25,29 +62,20 @@ fun main(args: Array<String>) {
         Dd4d76Bar(LocalDate.parse(it[0]), it[1].toDouble(), it[2].toDouble(), it[3].toDouble(), it[4].toDouble())
     }
     val start = bars.indexOfFirst { it.date.isEqual(actualStart) }
+    val sessions = UsSessions.sessions(actualStart, bars.last().date).toList()
+    check(sessions == bars.drop(start).map { it.date }) { "Actual calendar mismatch" }
+    println("PASS actual calendar sessions=${sessions.size}")
     val seed = Warmup.parse(File(args[1]).readBytes())
-    for (mode in listOf("long", "actual", "phone")) {
+    for (mode in listOf("long", "actual", "research-seed")) {
         val context = if (mode == "long") "long" else "actual"
         val signals = when (mode) {
-            "phone" -> seed.replay(bars.drop(start))
+            "research-seed" -> seed.replay(bars.drop(start))
             "actual" -> Dd4d76Replay.replay(bars, start)
             else -> Dd4d76Replay.replay(bars, 0)
         }.signals
         val daily = rows("${context}_daily_reference")
         val fills = rows("${context}_fill_reference")
         check(signals.size == daily.size - 1)
-        if (mode == "phone") {
-            val actual = bars.drop(start)
-            val ny = ZoneId.of("America/New_York")
-            val times = actual.map { it.date.atTime(9, 30).atZone(ny).toInstant().toEpochMilli() }
-            fun market(value: (Dd4d76Bar) -> Double) =
-                MarketData(Double.NaN, Double.NaN, actual.map(value), times)
-            val snapshot = Dd4d76DataSource.calculate(
-                market { it.tqqqClose }, market { it.qqqClose }, market { it.spyClose }, market { it.vixClose },
-                seed, actual.last().date.atTime(16, 20).atZone(ny).toInstant().toEpochMilli())
-            check(!snapshot.stale && snapshot.official == signals.last() && snapshot.preview == snapshot.official)
-            check(snapshot.trailingReturn1y == signals.trailingPercent(12))
-        }
         var n = 0
         var peak = 0.0
         var mdd = 0.0

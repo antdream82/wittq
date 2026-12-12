@@ -47,14 +47,14 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
       
-      - name: Test all debug units
-        run: ./gradlew :app:testDebugUnitTest
+      - name: Test all debug and release units
+        run: ./gradlew :app:testDebugUnitTest :app:testReleaseUnitTest
 
       - name: Build debug APK
         run: ./gradlew :app:assembleDebug
 
       - name: Upload APK artifact
-        if: github.head_ref != 'codex/strategy-dd4d76-v1-ct1'
+        if: github.event.pull_request.draft == false
         uses: actions/upload-artifact@v4
         with:
           name: app-debug-apk
@@ -112,8 +112,8 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Test refresh schedule
-        run: ./gradlew :app:testDebugUnitTest --tests "com.fortq.wittq.MarketRefreshScheduleTest"
+      - name: Test all release units
+        run: ./gradlew :app:testReleaseUnitTest
 
       - name: Build release APK
         run: ./gradlew :app:assembleRelease
