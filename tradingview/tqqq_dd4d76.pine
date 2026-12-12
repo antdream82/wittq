@@ -855,12 +855,44 @@ bool ctEntryMark = markRow and not byFill and b.reason == 100 and side >= 0
 bool ctStopMark = markRow and not byFill and b.stopped and side <= 0
 bool ctExitMark = markRow and not byFill and b.exitCode > 0 and not b.stopped and side <= 0
 bool catchMark = markRow and (byFill ? b.catchFill and side > 0 : b.pending == 2 and side == 0) and not ctEntryMark and not ctStopMark and not ctExitMark
-plotshape(markRow and side > 0 and not ctEntryMark and not catchMark, "Position increased", shape.labelup, location.belowbar, color=buyColor, text="BUY", textcolor=color.white, size=size.normal, force_overlay=true)
-plotshape(markRow and side < 0 and not ctExitMark and not ctStopMark, "Position reduced", shape.labeldown, location.abovebar, color=sellColor, text="SELL", textcolor=color.white, size=size.normal, force_overlay=true)
-plotshape(ctEntryMark, "Contrarian enter", shape.labelup, location.belowbar, color=buyColor, text="CT BUY", textcolor=color.white, size=size.normal, force_overlay=true)
-plotshape(ctExitMark, "Contrarian exit", shape.labeldown, location.abovebar, color=sellColor, text="CT EXIT", textcolor=color.white, size=size.normal, force_overlay=true)
-plotshape(ctStopMark, "CT1 stop", shape.labeldown, location.abovebar, color=color.rgb(185, 64, 0), text="CT STOP", textcolor=color.white, size=size.normal, force_overlay=true)
-plotshape(catchMark, "R4 catch-up", shape.labelup, location.belowbar, color=color.rgb(0, 113, 120), text="R4 ADD", textcolor=color.white, size=size.normal, force_overlay=true)
+// Use label objects for exact rows too, so both history and Official
+// markers expose hover details. Pine rolls back provisional realtime
+// drawings between ticks; do not use varip deduplication for label creation.
+bool buyMark = markRow and side > 0 and not ctEntryMark and not catchMark
+bool sellMark = markRow and side < 0 and not ctExitMark and not ctStopMark
+if buyMark or sellMark or ctEntryMark or ctExitMark or ctStopMark or catchMark
+    bool up = buyMark or ctEntryMark or catchMark
+    string markText = ctEntryMark ? "CT BUY" : ctStopMark ? "CT STOP" : ctExitMark ? "CT EXIT" : catchMark ? "R4 ADD" : up ? "BUY" : "SELL"
+    color markColor = ctStopMark ? color.rgb(185, 64, 0) : catchMark ? color.rgb(0, 113, 120) : up ? buyColor : sellColor
+    string tip = (byFill ? "모델상 체결 · " : "공식 목표 신호 · ") + f_date(b.day) + " · " + markText
+    if byFill
+        tip += "\n이전 판단에 따른 다음 종가 체결 (실계좌 체결 아님)"
+        tip += "\n체결 수량: " + str.tostring(b.fillQty, "#.####") + "주 · 모델 체결가: " + str.tostring(b.fillPrice, "#.####")
+        tip += "\n체결 후 적용 비중: " + f_pct(b.applied * 100)
+        tip += "\n당일 새 판단: " + f_reason(b.reason) + " · " + f_pct(b.target) + " (체결 원인과 구분)"
+    else
+        tip += "\n목표 비중: " + f_pct(chartPriorTarget) + " → " + f_pct(b.target)
+        tip += "\n판단 사유: " + f_reason(b.reason)
+        if b.reason == 11
+            tip += "\nHard Risk: " + (b.volRisk ? "변동성 기준 초과 " : "") + (b.spyRisk ? "SPY 위험 기준 충족 " : "") + (b.vixLock ? "VIX 잠금" : "")
+        else if b.reason == 100
+            tip += "\n역추세 진입 조건 3일 확인 · SMA130 대비 86% 이하"
+        else if b.reason == 111
+            tip += "\nCT1: 진입 기준 종가 대비 20% 이상 하락 · 재진입 잠금"
+            if not na(b.mark) and b.mark > 0
+                tip += "\n진입 기준: " + str.tostring(b.mark, "#.####") + " · 하락률: " + f_pct(100 * (b.price / b.mark - 1))
+        else if b.reason == 110
+            tip += "\nHard Risk 해제에 따른 역추세 종료"
+        else if b.reason == 119
+            tip += "\n역추세 유지 조건 종료"
+        if b.pending == 2
+            tip += "\nR4 매수 차단 해제 · 지연 주문 재시도"
+        tip += "\n다음 종가: " + f_intent(b) + " · R4 " + f_gate(b)
+    tip += "\nTQQQ: " + str.tostring(b.price, "#.####") + " · SMA130: " + str.tostring(b.sma, "#.####")
+    tip += "\nRV20 / RV40: " + f_pct(b.rv20 * 100) + " / " + f_pct(b.rv40 * 100)
+    tip += "\nVIX: " + str.tostring(b.vix, "#.##") + " · 2거래일 전 확정 VIX: " + str.tostring(decisionDenom, "#.##")
+    tip += "\nCT1 잠금: " + (b.locked ? "ON" : "OFF")
+    label.new(bar_index, na, markText, xloc=xloc.bar_index, yloc=up ? yloc.belowbar : yloc.abovebar, color=markColor, style=up ? label.style_label_up : label.style_label_down, textcolor=color.white, size=size.normal, tooltip=tip, force_overlay=true)
 bgcolor(showContrarianBackground and b.active ? color.new(color.orange, 88) : na, title="Contrarian active", force_overlay=true)
 
 // Separate channels within one alert() stream. Intrabar identity is not

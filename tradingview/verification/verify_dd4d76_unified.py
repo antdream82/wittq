@@ -132,11 +132,18 @@ def audit():
     ]
     assert sorted(actual) == sorted(expected + extra)
     markers = calls(u, 'plotshape')
-    assert len(markers) == 6
-    assert [re.search(r'"([^"]+)"', line).group(1) for line in markers] == [
-        'Position increased', 'Position reduced', 'Contrarian enter', 'Contrarian exit', 'CT1 stop', 'R4 catch-up']
-    assert all('size=size.normal' in line and 'textcolor=color.white' in line for line in markers)
-    assert all('shape.labelup, location.belowbar' in line or 'shape.labeldown, location.abovebar' in line for line in markers)
+    assert not markers
+    assert 'bool buyMark = markRow and side > 0 and not ctEntryMark and not catchMark' in u
+    assert 'bool sellMark = markRow and side < 0 and not ctExitMark and not ctStopMark' in u
+    assert 'if buyMark or sellMark or ctEntryMark or ctExitMark or ctStopMark or catchMark' in u
+    assert 'bool up = buyMark or ctEntryMark or catchMark' in u
+    assert 'ctEntryMark ? "CT BUY" : ctStopMark ? "CT STOP" : ctExitMark ? "CT EXIT" : catchMark ? "R4 ADD" : up ? "BUY" : "SELL"' in u
+    assert 'label.new(bar_index, na, markText, xloc=xloc.bar_index, yloc=up ? yloc.belowbar : yloc.abovebar, color=markColor, style=up ? label.style_label_up : label.style_label_down, textcolor=color.white, size=size.normal, tooltip=tip, force_overlay=true)' in u
+    assert 'varip label' not in u
+    for tooltip_field in ('f_pct(chartPriorTarget)', 'f_pct(b.target)', 'f_reason(b.reason)',
+                          'b.fillQty', 'b.fillPrice', 'b.rv20 * 100', 'b.rv40 * 100',
+                          'decisionDenom', 'b.locked'):
+        assert tooltip_field in u[u.index('if buyMark or sellMark'):u.index('bgcolor(')]
     assert 'const color buyColor = color.rgb(0, 105, 230)' in u
     assert 'const color sellColor = color.rgb(151, 32, 177)' in u
     assert 'showHistoricalMarkers = input.bool(true,' in u
@@ -145,14 +152,14 @@ def audit():
     assert 'hd < exactFrom and (na(lastHistMarkDay) or hd > lastHistMarkDay)' in u
     assert 'direction > 0 ? "BUY*" : "SELL*"' in u
     assert 'Reconstructed historical trade (final daily VIX); not Official.' in u
-    assert u.count('label.new(') == 1 and 'max_labels_count=500' in u
+    assert u.count('label.new(') == 2 and 'max_labels_count=500' in u
     assert 'bool markRow = showTransitionMarkers and publish' in u
     assert 'f_markerSide(chartPriorTarget, b.target, b.fillQty, byFill)' in u
     assert 'float chartSma = hasFrame and readyFrame.win.day < exactFrom ? readyFrame.chartSma : b.sma' in u
     assert calls(u, 'bgcolor') == calls(c, 'bgcolor')
     stripped = re.sub(r'//[^\n]*', '', u)
     count = len(re.findall(r'\b(plot\w*|alertcondition|fill|barcolor|bgcolor)\s*\(', stripped))
-    assert count == len(actual) + len(markers) + len(calls(u, 'bgcolor')) == 49 <= 50
+    assert count == len(actual) + len(markers) + len(calls(u, 'bgcolor')) == 43 <= 50
     assert re.findall(r'flags \+= b\.(\w+) \? (\d+) : 0', u) == [(k, str(1 << i)) for i, k in enumerate(close.BITS)]
     assert 'int flags = 4194304' in u
     # The two alert paths may differ from Production only in the master gate.
@@ -173,6 +180,7 @@ def audit():
         fixed_daily_bootstrap_all_plans=True,
         historical_reconstruction_display_only=True,
         high_contrast_marker_labels=True,
+        official_marker_tooltips=True,
         alert_logic_preserved_with_host_and_opt_in_gate=True,
         TradingView='NOT RUN',
     )
