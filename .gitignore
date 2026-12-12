@@ -18,3 +18,7 @@ keystore.properties
 *.keystore
 *.pem
 *.pk8
+
+# Private strategy fixtures and warmup
+*.seed
+*.csv.gz

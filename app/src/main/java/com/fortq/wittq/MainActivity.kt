@@ -17,6 +17,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -125,19 +127,39 @@ fun PriceInputScreen() {
 
     var avgPrice by remember { mutableStateOf(prefs.getFloat("user_avg_price", 50.0f).toString()) }
     var selectedPos by remember { mutableStateOf(prefs.getString("user_position", "TQQQ") ?: "TQQQ") }
-    var overheatSmaLen by remember {
-        mutableStateOf(
-            prefs.getInt("tqqq_overheat_sma_len", TqqqAlgorithm.DEFAULT_OVERHEAT_SMA_LEN)
-                .coerceIn(100, 300)
-                .toString()
-        )
-    }
-    var cooldownDays by remember {
-        mutableStateOf(
-            prefs.getInt("tqqq_cooldown_days", TqqqAlgorithm.DEFAULT_COOLDOWN_DAYS)
-                .coerceIn(0, 30)
-                .toString()
-        )
+    val scope = rememberCoroutineScope()
+    val seedFile = remember { java.io.File(context.noBackupFilesDir, Warmup.FILE) }
+    var seedPresent by remember { mutableStateOf(seedFile.isFile) }
+    val importSeed = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    val bytes = requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
+                        val output = java.io.ByteArrayOutputStream()
+                        val buffer = ByteArray(4096)
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            require(output.size() + n <= 65536)
+                            output.write(buffer, 0, n)
+                        }
+                        output.toByteArray()
+                    }
+                    Warmup.parse(bytes)
+                    val temp = java.io.File.createTempFile("warmup", ".tmp", context.noBackupFilesDir)
+                    try {
+                        temp.writeBytes(bytes)
+                        check(temp.renameTo(seedFile))
+                    } finally {
+                        temp.delete()
+                    }
+                }
+            }
+            seedPresent = seedFile.isFile
+            if (result.isSuccess) AutoRefreshScheduler.refreshStockNow(context)
+            Toast.makeText(context, if (result.isSuccess) "초기 자료 확인 완료" else
+                "가져오기 실패 · dd4d76-v1.seed 파일을 확인하세요", Toast.LENGTH_LONG).show()
+        }
     }
 
     val posOptions = listOf("TQQQ", "CASH")
@@ -217,6 +239,7 @@ fun PriceInputScreen() {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(24.dp),
         verticalArrangement = Arrangement.Center
     ) {
@@ -281,29 +304,27 @@ fun PriceInputScreen() {
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        OutlinedTextField(
-            value = overheatSmaLen,
-            onValueChange = { value -> overheatSmaLen = value.filter { it.isDigit() }.take(3) },
-            label = { Text("TQQQ 익절/과열 SMA 기간") },
-            supportingText = { Text("기본값 210, 허용 범위 100-300") },
-            modifier = Modifier.fillMaxWidth(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            singleLine = true
-        )
-
-        Spacer(modifier = Modifier.height(24.dp))
-
-        OutlinedTextField(
-            value = cooldownDays,
-            onValueChange = { value -> cooldownDays = value.filter { it.isDigit() }.take(2) },
-            label = { Text("TQQQ 쿨다운 기간(일)") },
-            supportingText = { Text("기본값 10, 허용 범위 0-30 / 실제 날짜 기준") },
-            modifier = Modifier.fillMaxWidth(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            singleLine = true
-        )
-
-        Spacer(modifier = Modifier.height(24.dp))
+        Text("TQQQ · dd4d76c3ff2b", fontWeight = FontWeight.Bold)
+        Text("과열 SMA210 · 역추세 SMA130 · 쿨다운 14일 · 다음 거래일 종가 모의 체결")
+        Text("기기 시세 기준 · 초기 자료는 이용 권한이 있는 경우에만 불러오세요.")
+        TextButton(onClick = { importSeed.launch(arrayOf("*/*")) }) {
+            Text(if (seedPresent) "초기 자료 등록됨 · 다시 불러오기" else "dd4d76-v1.seed 불러오기")
+        }
+        val snapshot = remember(schedulerStatusVersion, seedPresent) { Dd4d76SnapshotStore.read(context) }
+        if (snapshot != null) {
+            Text(snapshot.statusMessage, color = if (snapshot.stale) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurface)
+            Text("공식 ${snapshot.officialDate} · 다음 목표 ${Dd4d76Notifier.ratioLabel(snapshot.officialTarget)}")
+            Text(snapshot.holdings)
+            Text(snapshot.execution)
+            Text(snapshot.volatility)
+            Text("R4 ${snapshot.gate} · CT1 ${snapshot.ctStatus} · ${snapshot.reason}")
+            if (snapshot.previewDate != null) {
+                Text("PREVIEW ${snapshot.previewDate} · 예상 목표 ${Dd4d76Notifier.ratioLabel(snapshot.previewTarget)}")
+            }
+        } else if (seedPresent) {
+            Text(Dd4d76SnapshotStore.getError(context) ?: "공식 시세 확인 대기")
+        }
 
         Button(
             onClick = {
@@ -312,12 +333,6 @@ fun PriceInputScreen() {
                 val rawPrice = avgPrice.toFloatOrNull() ?: 0f
                 val inputPrice = (rawPrice * 10).toInt() / 10.0f
                 avgPrice = inputPrice.toString()
-                val inputOverheatSmaLen = (overheatSmaLen.toIntOrNull() ?: TqqqAlgorithm.DEFAULT_OVERHEAT_SMA_LEN)
-                    .coerceIn(100, 300)
-                overheatSmaLen = inputOverheatSmaLen.toString()
-                val inputCooldownDays = (cooldownDays.toIntOrNull() ?: TqqqAlgorithm.DEFAULT_COOLDOWN_DAYS)
-                    .coerceIn(0, 30)
-                cooldownDays = inputCooldownDays.toString()
                 isUpdating = true
 
                 CoroutineScope(Dispatchers.Main).launch {
@@ -327,9 +342,6 @@ fun PriceInputScreen() {
                             prefs.edit(commit = true) {
                                 putFloat("user_avg_price", inputPrice)
                                 putString("user_position", selectedPos)
-                                putInt("tqqq_overheat_sma_len", inputOverheatSmaLen)
-                                putInt("tqqq_cooldown_days", inputCooldownDays)
-
                                 if (isCashSelected) {
                                     putFloat("last_entry_price", 0f)
                                     putFloat("last_signal_entry_price", 0f)
@@ -346,8 +358,6 @@ fun PriceInputScreen() {
                                 Log.d("WITTQ_DEBUG", "Saved: avgPrice=$saved")
                             }
                         Log.d("WITTQ_DEBUG", "Saved: position=$selectedPos, price=$inputPrice")
-                        Log.d("WITTQ_DEBUG", "Saved: overheatSmaLen=$inputOverheatSmaLen")
-                        Log.d("WITTQ_DEBUG", "Saved: cooldownDays=$inputCooldownDays")
                         }
                     // 3. 위젯 업데이트 명령을 가장 우선순위 높게 호출
                         delay(100)
@@ -389,7 +399,7 @@ fun PriceInputScreen() {
         }
         if (!isCashSelected) {
             Text(
-                text = "현재 설정: $selectedPos @ $$avgPrice / 과열 SMA $overheatSmaLen / 쿨다운 ${cooldownDays}일",
+                text = "현재 설정: $selectedPos @ $$avgPrice",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 16.dp)

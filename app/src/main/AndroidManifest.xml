@@ -46,7 +46,7 @@
         <receiver
             android:name=".StockWidgetReceiver"
             android:exported="true"
-            android:label="TQQQ 17d Soft Runner">
+            android:label="TQQQ dd4d76c3ff2b">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>

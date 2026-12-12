@@ -1,0 +1,140 @@
+package com.fortq.wittq
+
+import org.junit.Assert.*
+import org.junit.Test
+import java.time.LocalDate
+
+class Dd4d76EngineTest {
+    private val start = LocalDate.of(2025, 1, 3)
+    private fun input(day: Int, close: Double = 105.0, vix: Double = 20.0, ago: Double = 20.0) =
+        Dd4d76RowInput(Dd4d76Bar(start.plusDays(day.toLong()), 100.0, close, 100.0, vix),
+            100.0, 90.0, 41.0, 100.0, 100.0, .03, .03, ago, .0, 100.0, 100.0)
+    private var state = Dd4d76State()
+    private fun step(row: Dd4d76RowInput): Dd4d76Signal {
+        val result = Dd4d76Engine.evaluate(state, row)
+        state = result.nextState
+        return result.signal
+    }
+
+    @Test fun populationVolatilityAndHardBoundaries() {
+        val rv = SoftRunner17dIndicators.rollingReturnVolatility(listOf(10.0, 11.0, 9.9), 2)
+        assertEquals(.10, rv.last()!!, 1e-15)
+        assertFalse(step(input(0).copy(tqqqVol20 = 5.6 / 100, tqqqVol40 = .055)).volRisk)
+        assertTrue(step(input(1).copy(tqqqVol20 = Math.nextUp(5.6 / 100))).volRisk)
+        assertTrue(step(input(2).copy(tqqqVol40 = .055001)).volRisk)
+        assertTrue(step(input(3).copy(bar = input(3).bar.copy(spyClose = 99.7))).spyRisk)
+        assertTrue(step(input(4, vix = 46.0)).hardVixZero)
+        assertTrue(step(input(5, vix = 25.0)).hardVixZero)
+        assertTrue(step(input(6, vix = 25.1)).hardVixZero)
+        for (day in 7..8) assertTrue(step(input(day, vix = 25.0)).hardVixZero)
+        assertFalse(step(input(9, vix = 25.0)).hardVixZero)
+    }
+
+    @Test fun runnerTriggerReleaseGateAndAnchor() {
+        step(input(0))
+        assertEquals(RunnerStatus.TRIGGER_CONFIRMING, step(input(1, 101.1)).runnerStatus)
+        assertTrue(step(input(2, 101.1)).softRunnerEpisodeStarted)
+        for (day in 3..6) assertEquals(15.0, step(input(day, 106.0)).finalTarget, 0.0)
+        assertTrue(state.qLatched && state.priceLatched)
+        assertEquals("SMA200_GATE_BLOCKED", step(input(7, 102.0)).baseEvent)
+        val release = step(input(8, 107.0))
+        assertEquals("ANCHOR_MUTATION_COMPLETE", release.baseEvent)
+        assertEquals(106.0, state.softAnchor!!, 0.0)
+        assertEquals(15.0, release.finalTarget, 0.0)
+        assertEquals(100.0, step(input(9)).finalTarget, 0.0)
+    }
+
+    @Test fun runnerRespectsOverheatResidualAndCooldownUsesCalendarDays() {
+        state = Dd4d76State(softAnchor = 160.0, runnerStatus = RunnerStatus.ACTIVE)
+        assertEquals(2.5, step(input(0, 145.0)).baseTarget, 0.0)
+        state = Dd4d76State(hadForceExit = true, lastForceExitDate = start)
+        assertEquals(0.0, step(input(13)).baseTarget, 0.0)
+        assertEquals(0.0, Dd4d76Engine.evaluate(state, input(14).copy(qqqRsi14 = 40.99)).signal.baseTarget, 0.0)
+        assertEquals(100.0, step(input(14)).baseTarget, 0.0)
+    }
+
+    @Test fun panicOverrideConfirmationGraceAndOrdinaryExit() {
+        state = Dd4d76State(priorBaseActive = true)
+        fun panic(day: Int, p: Double) = step(input(day, p, 46.0, 46.0))
+        assertFalse(panic(0, 86.0).contrarianActive)
+        assertFalse(panic(1, 85.0).contrarianActive)
+        assertEquals(0, panic(2, 87.0).confirmation)
+        for (i in 3..4) assertFalse(panic(i, 86.0).contrarianActive)
+        assertEquals(100.0, panic(5, 86.0).finalTarget, 0.0)
+        for (i in 6..8) assertTrue(panic(i, 87.0).contrarianActive)
+        assertTrue(panic(9, 86.0).contrarianActive)
+        for (i in 10..12) assertTrue(panic(i, 87.0).contrarianActive)
+        val exited = panic(13, 87.0)
+        assertEquals("normal", exited.exitReason)
+        assertFalse(exited.retryLocked || exited.contrarianActive)
+    }
+
+    @Test fun blockedEntryCatchupAndStopUseImplementedMarkThenPolicyA() {
+        state = Dd4d76State(priorBaseActive = true)
+        fun hard(i: Int, p: Double, v: Double = 20.0) =
+            step(input(i, p, v).copy(tqqqVol40 = .06))
+        hard(0, 80.0)
+        hard(1, 80.0)
+        val blocked = hard(2, 80.0, 27.0)
+        assertTrue(blocked.contrarianActive && blocked.pending!!.blockBuy)
+        val lift = hard(3, 64.0)
+        assertTrue(lift.account.deferred && lift.pending!!.catchup)
+        assertNull(lift.entryMark)
+        assertNull(lift.fill)
+        val bought = hard(4, 60.0)
+        assertTrue(bought.fill!!.catchup)
+        assertEquals(60.0, bought.entryMark!!, 0.0)
+        assertTrue(hard(5, 48.01).contrarianActive)
+        val stop = hard(6, 48.0)
+        assertEquals("stop", stop.exitReason)
+        assertEquals(0, stop.confirmation)
+        assertEquals(0, state.overlay.grace)
+        assertTrue(stop.retryLocked && stop.account.quantity > 0)
+        assertEquals(stop.baseTarget, stop.finalTarget, 0.0)
+        assertTrue(hard(7, 48.0, 30.0).fill!!.quantity < 0)
+        for (i in 8..10) assertTrue(step(input(i)).retryLocked)
+        assertTrue(state.resetReady)
+        assertTrue(step(input(11, 101.1)).retryLocked)
+        val edge = step(input(12, 101.1))
+        assertTrue(edge.softRunnerEpisodeStarted)
+        assertFalse(edge.retryLocked)
+        step(input(13, 100.0).copy(tqqqVol20 = .06))
+        step(input(14))
+        assertFalse(state.overlay.latched)
+    }
+
+    @Test fun catchupCannotSellAndHandoffRequiresCoverage() {
+        val account = Account(0.0, 10.0, 98.0, 1.0, true)
+        val (held, fill) = account.execute(IntentAtClose(.8, false, true), 100.0)
+        assertNull(fill)
+        assertEquals(1.0, held.applied, 0.0)
+        assertFalse(held.deferred)
+        val intent = Dd4d76State(ownerIntent = true, previousFinalTarget = 100.0)
+        assertEquals(100.0, held.entryMark(intent, 100.0)!!, 0.0)
+        assertNull(held.copy(cash = 10.0).entryMark(intent, 100.0))
+        val (sold, reduction) = held.execute(IntentAtClose(.5, true, false), 100.0)
+        assertEquals(-5.0, reduction!!.quantity, 0.0)
+        assertEquals(98.0, sold.average, 0.0)
+    }
+
+    @Test fun nextSessionHolidayGapFractionalCashCapAndDrift() {
+        val first = step(input(0))
+        assertNull(first.fill)
+        assertEquals(100_000.0, first.equity, 0.0)
+        val next = step(input(4, 110.0))
+        val qty = 100000 / (110.0 * 1.0005 * 1.0005)
+        assertEquals(qty, next.account.quantity, 1e-11)
+        assertEquals(0.0, next.account.cash, 1e-9)
+        assertEquals(110.055, next.fill!!.price, 1e-12)
+        assertEquals(qty * 110.055 * .0005, next.fill!!.fee, 1e-10)
+        assertEquals(qty * 110, next.equity, 1e-8)
+        assertNull(next.pending)
+        val trimmed = step(input(5, 115.0))
+        assertEquals(qty * 115, trimmed.equity, 1e-8)
+        val reduced = step(input(6, 116.0))
+        assertEquals(.925, reduced.account.applied, 0.0)
+        val drift = step(input(7, 117.0))
+        assertNull(drift.fill)
+        assertNotEquals(reduced.exposure, drift.exposure, 1e-6)
+    }
+}

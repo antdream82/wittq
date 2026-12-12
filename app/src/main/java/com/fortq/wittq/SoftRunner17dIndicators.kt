@@ -16,7 +16,7 @@ internal object SoftRunner17dIndicators {
     }
 
     /** Wilder RSI, matching Pine ta.rsi semantics closely. */
-    fun rsiWilder(values: List<Double>, length: Int): List<Double?> {
+    fun rsiWilder(values: List<Double>, length: Int, seed: Pair<Double, Double>? = null): List<Double?> {
         require(length > 0)
         val out = MutableList<Double?>(values.size) { null }
         if (values.size <= length) return out
@@ -27,11 +27,12 @@ internal object SoftRunner17dIndicators {
             val delta = values[i] - values[i - 1]
             if (delta >= 0.0) gainSum += delta else lossSum -= delta
         }
-        var avgGain = gainSum / length
-        var avgLoss = lossSum / length
-        out[length] = rsiFromAverages(avgGain, avgLoss)
+        var avgGain = seed?.first ?: (gainSum / length)
+        var avgLoss = seed?.second ?: (lossSum / length)
+        val start = if (seed == null) length else 0
+        out[start] = rsiFromAverages(avgGain, avgLoss)
 
-        for (i in length + 1 until values.size) {
+        for (i in start + 1 until values.size) {
             val delta = values[i] - values[i - 1]
             val gain = if (delta > 0.0) delta else 0.0
             val loss = if (delta < 0.0) -delta else 0.0
@@ -43,7 +44,6 @@ internal object SoftRunner17dIndicators {
     }
 
     private fun rsiFromAverages(avgGain: Double, avgLoss: Double): Double = when {
-        avgLoss == 0.0 && avgGain == 0.0 -> 50.0
         avgLoss == 0.0 -> 100.0
         else -> 100.0 - 100.0 / (1.0 + avgGain / avgLoss)
     }
