@@ -1,0 +1,944 @@
+//@version=6
+indicator("TQQQ dd4d76 · DATA CHECK", overlay=true, precision=12, dynamic_requests=true)
+symQQQ = input.symbol("NASDAQ:QQQ", "QQQ symbol")
+symSPY = input.symbol("AMEX:SPY", "SPY symbol")
+symTQQQ = input.symbol("NASDAQ:TQQQ", "TQQQ symbol")
+symVIX = input.symbol("CBOE:VIX", "VIX symbol")
+debugParityMode = input.bool(false, "Debug / Parity mode")
+showTransitionMarkers = input.bool(true, "Show official transition markers")
+showSMA130 = input.bool(true, "Show SMA130 on chart")
+showContrarianBackground = input.bool(false, "Show contrarian active background")
+showTargetPane = input.bool(true, "Show target lines in lower pane")
+enableAlerts = input.bool(false, "Enable alerts (NASDAQ:TQQQ 15m only)")
+sendDailyCloseConfirmation = input.bool(true, "Send daily close confirmation")
+sendPreview = input.bool(true, "Send provisional target changes")
+tableSizeOption = input.string("Small", "Table size", options=["Tiny", "Small", "Normal"])
+tablePositionOption = input.string("Top Right", "Table position", options=["Top Right", "Middle Right", "Bottom Right", "Top Left", "Middle Left", "Bottom Left"])
+// The host controls update opportunities and alert authority, not daily prices.
+bool supportedHost = chart.is_standard and (timeframe.isminutes or (timeframe.isdaily and timeframe.multiplier == 1)) and syminfo.ticker == "TQQQ" and (syminfo.prefix == "NASDAQ" or syminfo.prefix == "NASDAQ_DLY" or syminfo.prefix == "BATS")
+if barstate.isfirst and not supportedHost
+    runtime.error("Use standard NASDAQ:TQQQ or BATS:TQQQ, minutes or 1D.")
+// Never send alerts on the visual-only hosts, including delayed NASDAQ_DLY.
+bool alertHost = supportedHost and timeframe.isminutes and timeframe.multiplier == 15 and syminfo.prefix == "NASDAQ" and ticker.standard(syminfo.tickerid) == "NASDAQ:TQQQ" and ticker.standard(symTQQQ) == "NASDAQ:TQQQ"
+bool alertsAllowed = false // Diagnostic build: never emit an alert.
+
+// BEGIN SHARED dd4d76c3ff2b7762528c0b0c08df892eeddfbf51c0ac9f6d7a979c0ff86b3ab4
+// Scalar fields only. Each evaluation owns its copy, including the account.
+// Runner 0/1/2 = inactive/confirming/active. Order 0/1/2 = none/change/catch-up.
+type Book
+    float cash = 100000.0
+    float qty = 0.0
+    float avg = 0.0
+    float equity = 100000.0
+    float highWater = 100000.0
+    float exposure = 0.0
+    float applied = 0.0
+    float before = 0.0
+    float fillQty = 0.0
+    float fillPrice = 0.0
+    float fee = 0.0
+    float gross = 0.0
+    bool catchFill = false
+    int pending = 0
+    bool deferred = false
+    bool blocked = false
+    bool gate = false
+    bool lifted = false
+    float mark = na
+    bool owner = false
+    bool locked = false
+    bool resetReady = true
+    int clearDays = 209
+    int cycle = 1
+    bool stopped = false
+    bool hard = false
+    bool volRisk = false
+    bool spyRisk = false
+    bool panic = false
+    bool vixLock = false
+    int calm = 0
+    int exitDay = na
+    float campaign = na
+    float anchor = na
+    float maximum = na
+    bool armed = false
+    bool trail = false
+    float shadow = 0.0
+    float base = 0.0
+    float target = 0.0
+    int reason = 0
+    int runner = 0
+    int triggers = 0
+    bool releasing = false
+    int age = 0
+    int clearRisk = 0
+    int qCount = 0
+    bool reclaimed = false
+    float releasePrice = na
+    bool started = false
+    bool baseActive = false
+    bool latch = false
+    bool cheap = false
+    bool eligible = false
+    bool confirmed = false
+    int streak = 0
+    int grace = 0
+    bool active = false
+    int rawCount = 0
+    int rawGrace = 0
+    bool rawActive = false
+    bool resetBranch = false
+    int exitCode = 0
+    int day = na
+    int rows = 0
+    float price = na
+    float sma = na
+    float vix = na
+    float rv20 = na
+    float rv40 = na
+    float retYear = na
+    float retQuarter = na
+    bool stale = false
+    bool mature = false
+
+f_step(Book p, int stamp, float px, float vx, float vx2, float fast, float slow, float rsi, float ma200, float ma210, float sma130, float spyRatio, float rv20, float rv40, float slope) =>
+    Book s = p.copy()
+    s.day := stamp
+    s.price := px
+    s.sma := sma130
+    s.vix := vx
+    s.rv20 := rv20
+    s.rv40 := rv40
+    // Execute the prior decision at this close before forming today's intent.
+    float eps = 1.7763568394002505e-15
+    s.before := p.cash + p.qty * px
+    s.fillQty := 0.0
+    s.fillPrice := 0.0
+    s.gross := 0.0
+    s.fee := 0.0
+    s.catchFill := false
+    s.blocked := false
+    if p.pending != 0
+        float delta = p.target / 100.0 * s.before / px - p.qty
+        float tol = eps * s.before / px
+        // Compare scaled differences to preserve the sub-nanounit cash tolerances.
+        bool addShares = (delta - tol) * 1e12 > 0
+        s.blocked := p.gate and addShares
+        s.deferred := s.blocked
+        if not s.blocked
+            if addShares and (p.cash - eps * s.before) * 1e12 > 0
+                s.fillPrice := px * 1.0005
+                s.fillQty := math.min(delta, p.cash / (s.fillPrice * 1.0005))
+                float cost = s.fillQty * s.fillPrice
+                s.fee := cost * 0.0005
+                s.cash := math.max(0.0, p.cash - (cost + s.fee))
+                s.qty := p.qty + s.fillQty
+                s.avg := (p.qty * p.avg + cost) / s.qty
+                s.catchFill := p.pending == 2
+            else if (delta + tol) * 1e12 < 0 and p.pending != 2
+                float sold = math.min(-delta, p.qty)
+                s.fillQty := -sold
+                s.fillPrice := px * 0.9995
+                s.fee := sold * s.fillPrice * 0.0005
+                s.gross := sold * (s.fillPrice - p.avg)
+                s.cash := p.cash + (sold * s.fillPrice - s.fee)
+                s.qty := p.qty - sold
+                if s.qty * 1e12 < 100.0
+                    s.qty := 0.0
+                    s.avg := 0.0
+            if p.pending != 2 or s.catchFill
+                s.applied := p.target / 100.0
+    s.equity := s.cash + s.qty * px
+    s.highWater := math.max(s.equity, p.highWater)
+    s.exposure := s.qty * px / s.equity
+    if not p.owner or s.qty * 1e12 <= 0
+        s.mark := na
+    else if na(p.mark) and (s.exposure + eps * 8 - p.target / 100.0) * 1e12 >= 0 and (s.exposure - (p.base / 100.0 + eps * 8)) * 1e12 > 0
+        s.mark := px
+    s.gate := vx / vx2 - 1.0 > 0.30
+    s.lifted := p.gate and not s.gate
+
+    // V1 and the overlay-free D-base. Cooldown uses UTC trading days.
+    float disp = px / ma200 * 100.0
+    float heat = px / ma210 * 100.0
+    s.volRisk := rv20 > 5.6 / 100.0 or rv40 > 0.055
+    s.spyRisk := spyRatio <= 0.997
+    s.panic := vx >= 46.0
+    if s.panic
+        s.vixLock := true
+        s.calm := 0
+    else if p.vixLock
+        s.calm := vx <= 25.0 ? p.calm + 1 : 0
+        if s.calm >= 3
+            s.vixLock := false
+            s.calm := 0
+    s.hard := s.volRisk or s.spyRisk or s.vixLock
+    bool cooled = not na(p.exitDay) and stamp - p.exitDay >= 14 * 86400000 and rsi >= 41.0
+    s.shadow := 0.0
+    bool residual = false
+    if not s.hard and (na(p.exitDay) or cooled)
+        bool lowEntry = fast > slow and px < ma200
+        bool special = not na(slope) and slope >= 0.11 and disp <= 98.8 and rv20 <= 0.06
+        if (fast > slow and disp >= 101.0) or (lowEntry and special)
+            s.shadow := 100.0
+            if heat >= 140.0
+                s.maximum := na(p.maximum) ? heat : math.max(p.maximum, heat)
+                s.armed := p.armed or heat >= 146.5
+                s.trail := p.trail or (s.armed and heat <= s.maximum - 5.0)
+            else if heat < 110.5
+                s.maximum := na
+                s.armed := false
+                s.trail := false
+            if heat >= 156.5
+                s.shadow := 0.0
+            else if s.trail or heat >= 140.0
+                s.shadow := 2.5
+            else if heat >= 110.5
+                s.shadow := 92.5
+            else if not na(p.campaign) and px >= p.campaign * 1.18
+                s.shadow := 77.5
+            residual := s.shadow < 15.0
+        else if lowEntry
+            s.shadow := 66.67
+
+    bool breach = not na(p.anchor) and px <= p.anchor * 0.965
+    bool running = p.runner == 2 or p.releasing
+    float cap = residual ? s.shadow : 15.0
+    bool complete = false
+    bool expired = false
+    bool resetConfirm = false
+    float ratchet = na
+    s.base := s.shadow
+    s.started := false
+    s.reason := 0
+    if s.hard
+        s.base := 0.0
+        s.reason := 11
+    else if breach
+        if p.releasing
+            resetConfirm := true
+            s.releasing := false
+            s.age := 0
+            s.releasePrice := na
+            s.triggers := 2
+            s.runner := 2
+            s.reason := 14
+        else if not running
+            s.triggers := p.triggers + 1
+            s.started := s.triggers >= 2
+            s.runner := s.started ? 2 : 1
+            s.reason := s.started ? 13 : 12
+        if s.runner == 2
+            s.base := cap
+    else if running
+        s.base := cap
+        s.age := p.age + 1
+        if not p.releasing
+            s.releasePrice := px
+            s.releasing := true
+        s.clearRisk := math.min(5, p.clearRisk + 1)
+        if p.qCount < 4
+            s.qCount := s.shadow >= 66.67 ? p.qCount + 1 : 0
+        s.reclaimed := p.reclaimed or px > p.anchor * (0.965 + 0.03)
+        if s.qCount >= 4 and s.clearRisk >= 5 and s.reclaimed
+            if disp < 102.5
+                s.reason := 18
+            else
+                ratchet := math.max(p.anchor, s.releasePrice)
+                complete := math.abs(ratchet - p.anchor) * 1e12 > 1.0
+                resetConfirm := true
+                s.reason := complete ? 21 : 19
+        expired := not complete and s.age >= 60
+        if expired
+            s.reason := 22
+    else
+        s.triggers := 0
+        s.runner := 0
+
+    if running or s.started
+        s.maximum := p.maximum
+        s.armed := p.armed
+        s.trail := p.trail
+    bool entered = p.base == 0 and s.base > 0
+    bool exited = p.base > 0 and s.base == 0
+    bool reduceNow = (p.base >= 80.0 and s.base == 66.67) or ((p.base == 66.67 or p.base >= 80.0) and s.base == 0)
+    bool cleared = false
+    if entered
+        s.campaign := px
+        s.anchor := px
+        s.exitDay := na
+    else if reduceNow or (exited and (s.hard or breach))
+        s.exitDay := stamp
+    else if cooled
+        s.exitDay := na
+    else if s.base == 0 and na(p.exitDay)
+        s.campaign := na
+        s.anchor := na
+        cleared := true
+    if complete and not cleared
+        s.anchor := ratchet
+    if s.base == 0 or (entered and heat < 110.5)
+        s.maximum := na
+        s.armed := false
+        s.trail := false
+    if s.hard or complete or expired or exited or cleared
+        s.runner := 0
+        s.releasing := false
+        s.releasePrice := na
+        s.age := 0
+        s.triggers := 0
+        resetConfirm := true
+    if resetConfirm
+        s.qCount := 0
+        s.clearRisk := 0
+        s.reclaimed := false
+
+    // CT1 policy A. Evaluate the reset edge before testing today's stop.
+    s.baseActive := s.runner == 2 or s.releasing or s.started
+    s.clearDays := s.hard ? 0 : p.clearDays + 1
+    if s.clearDays == 3
+        s.cycle := p.cycle + 1
+        s.resetReady := true
+    if s.resetReady and s.baseActive and not p.baseActive
+        s.locked := false
+        s.resetReady := false
+    bool was = p.active and not p.resetBranch
+    bool rawWas = p.rawActive and not p.resetBranch
+    s.latch := s.baseActive or p.baseActive or (p.latch and not p.resetBranch)
+    s.cheap := not na(sma130) and px / sma130 <= 0.86
+    bool common = s.latch and s.hard
+    s.eligible := common and s.cheap and (not s.locked or was)
+    s.streak := s.eligible ? p.streak + 1 : 0
+    s.confirmed := s.streak >= 3
+    s.grace := was and common and not s.cheap ? p.grace + 1 : 0
+    s.active := s.confirmed or (was and common and s.grace <= 3)
+    s.rawCount := common and s.cheap ? p.rawCount + 1 : 0
+    s.rawGrace := rawWas and common and not s.cheap ? p.rawGrace + 1 : 0
+    s.rawActive := s.rawCount >= 3 or (rawWas and common and s.rawGrace <= 3)
+    s.stopped := not na(s.mark) and (s.active or was) and px / s.mark <= 0.80
+    s.exitCode := 0
+    if s.stopped
+        s.active := false
+        s.streak := 0
+        s.grace := 0
+        s.locked := true
+        s.resetReady := false
+        s.exitCode := 2
+    else if was and not s.active
+        s.exitCode := 1
+    s.target := s.active ? 100.0 : s.base
+    s.owner := s.active and s.target > s.base
+    s.resetBranch := (complete or expired or not s.hard) and not s.baseActive
+    s.pending := 0
+    if s.target != p.target
+        s.pending := 1
+    else if s.deferred and s.lifted
+        s.pending := 2
+    if s.stopped
+        s.reason := 111
+    else if s.active and not was
+        s.reason := 100
+    else if was and not s.active
+        s.reason := s.hard ? 119 : 110
+    else if s.active
+        s.reason := s.vixLock ? 102 : 101
+    else if s.reason == 0 and s.pending == 1
+        s.reason := 1
+    s
+
+// Only the regular TQQQ daily context advances history. UTC day keys are
+// trading dates. All clocks (including early closes) use New York wall time.
+// Optional limited-history profile. Set identically on both indicators.
+// A fixed boundary avoids reclassifying an Official as warmup every day.
+bool light = input.bool(true, "Basic · daily VIX warmup before 2026-09-21 UTC")
+int exactFrom = light ? timestamp("UTC", 2026, 9, 21, 0, 0) : 0
+int historyBars = light ? 1350 : 1850
+const int DAY = 86400000
+const string NY = "America/New_York"
+f_key(int instant) =>
+    timestamp("UTC", year(instant, NY), month(instant, NY), dayofmonth(instant, NY), 0, 0)
+
+f_observed(int y, int m, int d) =>
+    int date = timestamp("UTC", y, m, d, 0, 0)
+    int w = dayofweek(date, "UTC")
+    date + (w == dayofweek.saturday ? -DAY : w == dayofweek.sunday ? DAY : 0)
+
+f_goodFriday(int y) =>
+    int a = y % 19
+    int b = int(y / 100)
+    int c = y % 100
+    int h = (19 * a + b - int(b / 4) - int((b - int((b + 8) / 25) + 1) / 3) + 15) % 30
+    int l = (32 + 2 * (b % 4) + 2 * int(c / 4) - h - c % 4) % 7
+    int n = h + l - 7 * int((a + 11 * h + 22 * l) / 451) + 114
+    timestamp("UTC", y, int(n / 31), n % 31 + 1, 0, 0) - 2 * DAY
+
+f_session(int d) =>
+    int y = year(d, "UTC")
+    int m = month(d, "UTC")
+    int dom = dayofmonth(d, "UTC")
+    int w = dayofweek(d, "UTC")
+    int key = y * 10000 + m * 100 + dom
+    bool closed = w == dayofweek.saturday or w == dayofweek.sunday
+    closed := closed or d == f_observed(y, 1, 1) or d == f_goodFriday(y) or d == f_observed(y, 7, 4) or d == f_observed(y, 12, 25) or (y >= 2022 and d == f_observed(y, 6, 19))
+    closed := closed or (w == dayofweek.monday and (((m == 1 or m == 2) and dom >= 15 and dom <= 21) or (m == 5 and dom >= 25) or (m == 9 and dom <= 7)))
+    closed := closed or (w == dayofweek.thursday and m == 11 and dom >= 22 and dom <= 28)
+    not closed and key != 20121029 and key != 20121030 and key != 20181205 and key != 20250109
+
+f_next(int d) =>
+    int k = d + DAY
+    for i = 1 to 10
+        if f_session(k)
+            break
+        k += DAY
+    k
+
+f_end(int d) =>
+    int m = month(d, "UTC")
+    int dom = dayofmonth(d, "UTC")
+    bool early = (m == 7 and dom == 3) or (m == 12 and dom == 24) or (m == 11 and dayofweek(d, "UTC") == dayofweek.friday and dom >= 23 and dom <= 29)
+    timestamp(NY, year(d, "UTC"), m, dom, early ? 13 : 16, 0)
+
+f_trailing(array<int> days, array<float> values, int cutoff, float value) =>
+    int i = array.binary_search_leftmost(days, cutoff)
+    if i >= 0 and array.get(days, i) > cutoff
+        i -= 1
+    i >= 0 ? value / array.get(values, i) - 1.0 : na
+
+// Sufficient statistics for appending ONE virtual bar, never intraday bars.
+type Window
+    int day = na
+    int ends = na
+    float t = na
+    float q = na
+    float sp = na
+    float denom = na
+    float q2 = na
+    float q160 = na
+    float gain = na
+    float loss = na
+    float t129 = na
+    float t199 = na
+    float t209 = na
+    float sp199 = na
+    float r19 = na
+    float rr19 = na
+    float r39 = na
+    float rr39 = na
+    float centered = na
+
+type Frame
+    Book book
+    Window win
+    float decision
+    float denom
+    bool aligned
+    float priorT
+    float priorQ
+    float priorS
+    bool unitsOk
+    int rawRows
+    int eligibleRows
+    int alignedRows
+    int rawFirst
+    int acceptedFirst
+    int lastGood
+    int firstGap
+    string gapReason
+    string currentReason
+    int intrabars
+    int qDay
+    int spDay
+    int qEnd
+    int spEnd
+    float vx1
+    float vx2
+
+f_rv(float r, float total, float squares, int n) =>
+    float mean = (total + r) / n
+    math.sqrt(math.max(0, (squares + r * r) / n - mean * mean))
+
+f_append(Book p, Window w, int d, float t, float q, float sp, float v, float denom) =>
+    float r = t / w.t - 1.0
+    float gain = (w.gain * 13 + math.max(q - w.q, 0)) / 14
+    float loss = (w.loss * 13 + math.max(w.q - q, 0)) / 14
+    float rsi = loss == 0 ? 100.0 : 100.0 - 100.0 / (1.0 + gain / loss)
+    float ma = (w.t199 + t) / 200
+    float slope = (w.centered + 22 * t / ma * 100) / 7590
+    f_step(p, d, t, v, denom, (w.q2 + q) / 3, (w.q160 + q) / 161, rsi, ma, (w.t209 + t) / 210, (w.t129 + t) / 130, sp / ((w.sp199 + sp) / 200), f_rv(r, w.r19, w.rr19, 20), f_rv(r, w.r39, w.rr39, 40), slope)
+
+f_final(int wanted, int k0, float v0, int k1, float v1, int k2, float v2, int k3, float v3) =>
+    wanted == k0 ? v0 : wanted == k1 ? v1 : wanted == k2 ? v2 : wanted == k3 ? v3 : na
+
+// An event is evidence about units only. Never multiply adjusted OHLC again.
+f_split(simple string id) =>
+    float n = request.splits(id, splits.numerator, gaps=barmerge.gaps_on, lookahead=barmerge.lookahead_off, ignore_invalid_symbol=true)
+    float den = request.splits(id, splits.denominator, gaps=barmerge.gaps_on, lookahead=barmerge.lookahead_off, ignore_invalid_symbol=true)
+    na(n) and na(den) ? 1.0 : n > 0 and den > 0 ? n / den : 0.0
+
+f_units(float p, float prior, float ratio) =>
+    ratio == 1.0 or (ratio > 0 and p > 0 and prior > 0 and math.abs(math.log(p / prior)) < math.abs(math.log(p / prior * ratio)))
+
+f_vixAlerts(string status) =>
+    status == "ASOF" or status == "CLOSED"
+
+f_daily() =>
+    [q, qDay, qEnd] = request.security(ticker.modify(symQQQ, session.regular, adjustment.splits), "1D", [close, time_tradingday, time_close], gaps=barmerge.gaps_on, lookahead=barmerge.lookahead_off, calc_bars_count=historyBars + 10)
+    [sp, spDay, spEnd] = request.security(ticker.modify(symSPY, session.regular, adjustment.splits), "1D", [close, time_tradingday, time_close], gaps=barmerge.gaps_on, lookahead=barmerge.lookahead_off, calc_bars_count=historyBars + 10)
+    [k0, v0, k1, v1, k2, v2, k3, v3] = request.security(symVIX, "1D", [time_tradingday, close, time_tradingday[1], close[1], time_tradingday[2], close[2], time_tradingday[3], close[3]], lookahead=barmerge.lookahead_off, calc_bars_count=historyBars + 100)
+    int d = time_tradingday
+    bool warm = d < exactFrom
+    float cut = na
+    int intrabars = 0
+    if not warm
+        [ends, prints] = request.security_lower_tf(symVIX, "15", [time_close, close], calc_bars_count=light ? 75000 : 100000)
+        intrabars := array.size(ends)
+        int at = array.indexof(ends, time_close)
+        cut := at >= 0 and at == array.lastindexof(ends, time_close) ? array.get(prints, at) : na
+    // Match by equity date, never by VIX array offset. No same-day daily VIX.
+    float vx2 = f_final(time_tradingday[2], k0, v0, k1, v1, k2, v2, k3, v3)
+    float vx1 = f_final(time_tradingday[1], k0, v0, k1, v1, k2, v2, k3, v3)
+    bool same = qDay == d and spDay == d and qEnd == time_close and spEnd == time_close and time_close == f_end(d)
+    float rt = f_split(symTQQQ)
+    float rq = f_split(symQQQ)
+    float rs = f_split(symSPY)
+    bool unitsOk = f_units(close, close[1], rt) and f_units(q, q[1], rq) and f_units(sp, sp[1], rs)
+    bool aligned = same and unitsOk and close > 0 and q > 0 and sp > 0 and vx2 > 0 and vx1 > 0
+    var int n = 0
+    var int firstDay = na
+    var int firstPrev = na
+    var int priorDay = na
+    var Book saved = Book.new()
+    var int rawRows = 0
+    var int eligibleRows = 0
+    var int alignedRows = 0
+    var int rawFirst = na
+    var int firstGap = na
+    var string gapReason = ""
+    rawRows += 1
+    if na(rawFirst)
+        rawFirst := d
+    bool available = aligned and (warm or cut > 0)
+    if aligned
+        alignedRows += 1
+    if available
+        eligibleRows += 1
+    bool consecutive = na(priorDay) or f_next(priorDay) == d
+    bool take = available and consecutive
+    string why = ""
+    why += (qDay != d or spDay != d or na(qDay) or na(spDay)) ? "ETF_DATE " : ""
+    why += (na(qEnd) or na(spEnd) or qEnd != time_close or spEnd != time_close or time_close != f_end(d)) ? "END_TIME " : ""
+    why += (na(close) or na(q) or na(sp) or close <= 0 or q <= 0 or sp <= 0) ? "ETF_PRICE " : ""
+    why += (na(vx1) or na(vx2) or vx1 <= 0 or vx2 <= 0) ? "VIX_HISTORY " : ""
+    why += not unitsOk ? "SPLIT " : ""
+    why += not warm and (na(cut) or cut <= 0) ? "VIX_CUT " : ""
+    why += not consecutive ? "DATE_GAP " : ""
+    if not na(priorDay) and not take and na(firstGap)
+        firstGap := d
+        gapReason := why
+    if take
+        n += 1
+        if n == 1
+            firstDay := d
+            firstPrev := time_tradingday[1]
+        priorDay := d
+    // Keep the window independent of late intrabar delivery once initialized.
+    // Missing decision data still blocks the historical state chain.
+    bool usePrice = aligned and not na(firstDay)
+    float ordinal = ta.cum(usePrice ? 1 : 0)
+    float tc = usePrice ? close : na
+    float qc = usePrice ? q : na
+    float sc = usePrice ? sp : na
+    float ret = tc / tc[1] - 1.0
+    float delta = qc - qc[1]
+    float gain = ta.rma(math.max(delta, 0.0), 14)
+    float loss = ta.rma(math.max(-delta, 0.0), 14)
+    float rsi = loss == 0 ? 100.0 : 100.0 - 100.0 / (1.0 + gain / loss)
+    float fast = ta.sma(qc, 3)
+    float slow = ta.sma(qc, 161)
+    float spyMA = ta.sma(sc, 200)
+    float ma200 = ta.sma(tc, 200)
+    float ma210 = ta.sma(tc, 210)
+    float sma130 = ta.sma(tc, 130)
+    float rv20 = ta.stdev(ret, 20, true)
+    float rv40 = ta.stdev(ret, 40, true)
+    float disp = tc / ma200 * 100.0
+    float slope = 45.0 * (ta.sma(disp * n, 45) - (n - 22) * ta.sma(disp, 45)) / 7590.0
+    float centered = 44 * (ta.sma(disp * ordinal, 44) - (ordinal - 21) * ta.sma(disp, 44))
+    Window w = Window.new(d, time_close, close, q, sp, vx1, ta.sma(qc, 2) * 2, ta.sma(qc, 160) * 160, gain, loss, ta.sma(tc, 129) * 129, ta.sma(tc, 199) * 199, ta.sma(tc, 209) * 209, ta.sma(sc, 199) * 199, ta.sma(ret, 19) * 19, ta.sma(ret * ret, 19) * 19, ta.sma(ret, 39) * 39, ta.sma(ret * ret, 39) * 39, centered)
+    var array<int> dates = array.new_int()
+    var array<float> equities = array.new_float()
+    // Yesterday's final VIX is available only on a later equity session.
+    // Replay those bootstrap rows one day late. Do not publish any of them.
+    if take and warm[1] and n >= 211
+        saved := f_step(saved, d[1], tc[1], vx1, vx2[1], fast[1], slow[1], rsi[1], ma200[1], ma210[1], sma130[1], sc[1] / spyMA[1], rv20[1], rv40[1], slope[1])
+        array.push(dates, d[1])
+        array.push(equities, saved.equity)
+    if take and not warm and n >= 210
+        int cutoff = timestamp("UTC", year(d, "UTC") - 5, month(d, "UTC"), dayofmonth(d, "UTC"), 0, 0)
+        Book fresh = f_step(saved, d, tc, cut, vx2, fast, slow, rsi, ma200, ma210, sma130, sc / spyMA, rv20, rv40, slope)
+        fresh.mature := n >= 1200 and (firstDay <= cutoff or (not na(firstPrev) and firstPrev < cutoff))
+        array.push(dates, d)
+        array.push(equities, fresh.equity)
+        fresh.retYear := f_trailing(dates, equities, d - 365 * DAY, fresh.equity)
+        fresh.retQuarter := f_trailing(dates, equities, d - 90 * DAY, fresh.equity)
+        saved := fresh
+    // These arrays stay inside the bounded daily request (at most historyBars rows).
+    Book result = warm ? Book.new() : saved.copy()
+    result.rows := n
+    result.stale := not take and n > 0
+    Frame.new(result, w, cut, vx2, aligned and not warm, close[1], q[1], sp[1], unitsOk, rawRows, eligibleRows, alignedRows, rawFirst, firstDay, priorDay, firstGap, gapReason, why, intrabars, qDay, spDay, qEnd, spEnd, vx1, vx2)
+
+f_reason(int code) =>
+    switch code
+        1 => "BASE CHANGE"
+        11 => "HARD RISK"
+        12 => "TRIGGER 1/2"
+        13 => "RUNNER START"
+        14 => "REACTIVATED"
+        18 => "SMA200 GATE"
+        19 => "ANCHOR RETRY"
+        21 => "ANCHOR RAISED"
+        22 => "EXPIRED"
+        100 => "CONTRARIAN ENTER"
+        101 => "CONTRARIAN HOLD"
+        102 => "PANIC OVERRIDE"
+        110 => "RISK CLEAR"
+        111 => "CT1 STOP"
+        119 => "GRACE EXIT"
+        => "HOLD"
+
+f_pct(float x) =>
+    na(x) ? "—" : str.tostring(x, "#.##") + "%"
+
+f_intent(Book b) =>
+    b.pending == 2 ? "추가 매수 예정" : b.pending == 1 ? (b.gate ? "매도만 허용" : "목표 변경") : "유지"
+
+f_gate(Book b) =>
+    (b.lifted ? "차단 해제" : b.gate ? "매수 차단" : "허용") + (b.deferred ? " · 매수 지연" : "")
+
+f_date(int d) =>
+    na(d) ? "—" : str.format_time(d, "yyyy-MM-dd", "UTC")
+
+// The host supplies execution ticks only. Use extended hours for post-close
+// updates. A chart without ticks cannot wake itself up or manufacture prices.
+Frame dailyClose = request.security(ticker.modify(symTQQQ, session.regular, adjustment.splits), "1D", f_daily(), gaps=barmerge.gaps_on, lookahead=barmerge.lookahead_off, calc_bars_count=historyBars)
+// The active 24h named session comes from the host, never from a guessed
+// string. On RTH charts explicitly ask for ETH. BOATS is an independent
+// overnight fallback within TradingView. No chart price enters the engine.
+int clockMs = barstate.isrealtime ? timenow : time_close
+int statusClock = barstate.islast ? timenow : clockMs
+string priceSession = syminfo.session == session.regular ? session.extended : syminfo.session
+f_quote(simple string etf, simple string night, int asof) =>
+    [ext, extAt] = request.security(ticker.modify(etf, priceSession, adjustment.splits), "1", [close, time], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off, ignore_invalid_symbol=true, calc_bars_count=1440)
+    [blue, blueAt] = request.security(ticker.modify(night, adjustment=adjustment.splits), "1", [close, time], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off, ignore_invalid_symbol=true, calc_bars_count=480)
+    bool ok = ext > 0 and extAt <= asof
+    int h = hour(blueAt, NY)
+    bool useBlue = blue > 0 and blueAt <= asof and (h >= 20 or h < 4) and (not ok or blueAt > extAt)
+    [useBlue ? blue : ok ? ext : na, useBlue ? blueAt : ok ? extAt : na, useBlue]
+
+[tNow, tStart, tBlue] = f_quote(symTQQQ, "BOATS:TQQQ", clockMs)
+[qNow, qStart, qBlue] = f_quote(symQQQ, "BOATS:QQQ", clockMs)
+[sNow, sStart, sBlue] = f_quote(symSPY, "BOATS:SPY", clockMs)
+[vTick, vTickAt, vPrevious, vPreviousEnd] = request.security(symVIX, "15", [close, time, close[1], time_close[1]], lookahead=barmerge.lookahead_off)
+[vDone, vDoneAt] = request.security(symVIX, "15", [close, time_close], gaps=barmerge.gaps_on, lookahead=barmerge.lookahead_off)
+
+[finalPrint, finalAt] = request.security(symVIX, "1D", [close, time_close], gaps=barmerge.gaps_on, lookahead=barmerge.lookahead_off)
+int today = f_key(statusClock)
+// A new final quote may update Preview. It is never a decision observation.
+varip int finalStamp = na
+varip float finalValue = na
+if not na(finalAt) and finalAt <= clockMs and finalPrint > 0
+    finalStamp := finalAt
+    finalValue := finalPrint
+bool useFinal = not na(finalStamp) and (na(vTickAt) or finalStamp > vTickAt)
+float vNow = useFinal ? finalValue : vTick
+int vStart = useFinal ? finalStamp : vTickAt
+varip Frame readyFrame = na
+if not na(dailyClose) and dailyClose.win.ends <= clockMs
+    readyFrame := dailyClose
+// Capture a confirmed boundary independently if VIX is delayed relative to
+// the equity feed. No use of the value of a bar STARTING at the cut.
+varip float latePrice = na
+varip int lateEnd = na
+if barstate.isrealtime and not na(vDoneAt) and vDoneAt == f_end(f_key(vDoneAt)) and vDoneAt <= clockMs and vDone > 0
+    latePrice := vDone
+    lateEnd := vDoneAt
+if barstate.isrealtime and not na(vPreviousEnd) and vPreviousEnd == f_end(f_key(vPreviousEnd)) and vPreviousEnd <= clockMs and vPrevious > 0
+    latePrice := vPrevious
+    lateEnd := vPreviousEnd
+// varip survives multiple ticks of a delayed confirmation. Objects consist
+// only of scalar fields and are never mutated by a Preview.
+varip Book official = Book.new()
+varip Window committed = Window.new()
+varip float decisionDenom = na
+varip float priorTarget = na
+varip int nextKey = na
+f_changedBasis(float a, float b) =>
+    a > 0 and b > 0 and math.abs(a / b - 1) > 0.005
+
+bool hasFrame = not na(readyFrame) and readyFrame.win.ends <= clockMs
+// A live working book cannot be combined with a retrospectively rescaled window.
+// On reload Pine reconstructs the entire book in the provider's current units.
+bool dailyConflict = hasFrame and (not readyFrame.unitsOk or (not na(official.day) and readyFrame.win.day > official.day and (f_changedBasis(readyFrame.priorT, committed.t) or f_changedBasis(readyFrame.priorQ, committed.q) or f_changedBasis(readyFrame.priorS, committed.sp))))
+if hasFrame and not dailyConflict and (na(official.day) or readyFrame.win.day > official.day)
+    Window w = readyFrame.win
+    Book rebuilt = readyFrame.book
+    bool first = na(official.day)
+    bool due = first or w.day == f_next(official.day)
+    bool exact = readyFrame.aligned and rebuilt.day == w.day and not rebuilt.stale and readyFrame.decision > 0
+    bool resume = barstate.isrealtime and not first and official.mature
+    bool boundary = barstate.isrealtime and lateEnd == w.ends and latePrice > 0
+    bool crossed = not barstate.isrealtime or boundary or vTickAt >= w.ends
+    bool recovered = resume and readyFrame.aligned and boundary
+    bool conflict = boundary and readyFrame.decision > 0 and latePrice != readyFrame.decision
+    if due and (exact or recovered) and crossed and not conflict
+        priorTarget := official.target
+        Book frozen = rebuilt.copy()
+        if resume
+            float decision = boundary ? latePrice : readyFrame.decision
+            frozen := f_append(official, committed, w.day, w.t, w.q, w.sp, decision, readyFrame.denom)
+            frozen.mature := true
+            frozen.rows := official.rows + 1
+            frozen.retYear := exact and frozen.equity == rebuilt.equity ? rebuilt.retYear : na
+            frozen.retQuarter := exact and frozen.equity == rebuilt.equity ? rebuilt.retQuarter : na
+        nextKey := f_next(w.day)
+        official := frozen
+        committed := w.copy()
+        decisionDenom := readyFrame.denom
+
+Book b = official
+int storedDay = b.day
+int targetDay = nextKey
+bool overdue = not na(targetDay) and clockMs >= f_end(targetDay)
+bool stale = overdue or (na(storedDay) and hasFrame and readyFrame.book.stale)
+bool canonicalRow = not na(storedDay) and (na(storedDay[1]) or storedDay != storedDay[1])
+bool publish = canonicalRow and b.mature and not stale and not na(storedDay[1])
+bool changed = b.target != priorTarget
+// Keep the last regular close until a genuinely newer extended bar exists.
+f_last(float price, int start, float regular, int boundary, int asof) =>
+    price > 0 and not na(start) and start <= asof and (na(boundary) or start >= boundary) ? price : regular
+
+float pt = f_last(tNow, tStart, committed.t, committed.ends, clockMs)
+float pq = f_last(qNow, qStart, committed.q, committed.ends, clockMs)
+float ps = f_last(sNow, sStart, committed.sp, committed.ends, clockMs)
+float pv = f_last(vNow, vStart, b.vix, committed.ends, clockMs)
+// Independently re-read the same regular session, including during a live
+// rollover. Feed disagreement only suspends Preview, it never creates a split.
+f_mixed(simple string etf, float anchor, float px, int stamp, int floorHour) =>
+    [rd, rp, prevDay, prevPx] = request.security(ticker.modify(etf, session.regular, adjustment.splits), "1D", [time_tradingday, close, time_tradingday[1], close[1]], lookahead=barmerge.lookahead_off, calc_bars_count=historyBars + 10)
+    float ratio = f_split(etf)
+    varip int eventDay = na
+    varip float action = 1.0
+    if ratio != 1.0
+        eventDay := time_tradingday
+        action := ratio
+    float ref = rd == storedDay ? rp : prevDay == storedDay ? prevPx : na
+    bool relevant = not na(eventDay) and (eventDay == targetDay or eventDay == storedDay)
+    int earliest = relevant ? timestamp(NY, year(eventDay, "UTC"), month(eventDay, "UTC"), dayofmonth(eventDay, "UTC"), floorHour, 0) : na
+    bool noTrade = relevant and (na(stamp) or stamp < earliest)
+    bool ambiguous = px > 0 and anchor > 0 and math.abs(math.log(px / anchor)) >= math.log(1.25)
+    bool corroborated = rd == targetDay and rp > 0 and math.abs(px / rp - 1) <= 0.01
+    bool wrongScale = relevant and (action <= 0 or not f_units(px, anchor, action) or not f_units(anchor, px, action))
+    f_changedBasis(ref, anchor) or noTrade or wrongScale or (ambiguous and not corroborated)
+
+// Evaluate all three contexts on every bar, including before realtime.
+bool tMixed = f_mixed(symTQQQ, committed.t, pt, tStart, 8)
+bool qMixed = f_mixed(symQQQ, committed.q, pq, qStart, 8)
+bool sMixed = f_mixed(symSPY, committed.sp, ps, sStart, 4)
+bool splitSync = dailyConflict or tMixed or qMixed or sMixed
+bool live = not splitSync and (barstate.islast or (not light and not na(tStart) and not na(qStart) and not na(sStart))) and b.mature and not stale and pt > 0 and pq > 0 and ps > 0 and pv > 0 and committed.denom > 0
+Book candidate = live ? f_append(b, committed, targetDay, pt, pq, ps, pv, committed.denom) : b.copy()
+int localMinute = hour(statusClock, NY) * 60 + minute(statusClock, NY)
+bool vClosed = not barstate.islast or not f_session(today) or localMinute < 195 or (localMinute >= 565 and localMinute < 570) or statusClock >= f_end(today) + 900000
+f_stamp(int sourceAt, int boundary) =>
+    na(sourceAt) ? boundary : math.max(sourceAt, boundary)
+
+f_asof(int start, int boundary) =>
+    na(boundary) ? "—" : str.format_time(f_stamp(start, boundary), "MM-dd HH:mm", NY)
+
+f_phase(int ts) =>
+    int m = hour(ts, NY) * 60 + minute(ts, NY)
+    m < 240 or m >= 1200 ? 0 : m < 570 ? 1 : ts < f_end(f_key(ts)) ? 2 : 3
+
+f_lastOnly(int sourceAt) =>
+    not barstate.isrealtime or na(sourceAt) or sourceAt < committed.ends or statusClock - sourceAt > 120000 or f_phase(statusClock) != f_phase(sourceAt)
+
+int tAt = f_stamp(tStart, committed.ends)
+int qAt = f_stamp(qStart, committed.ends)
+int sAt = f_stamp(sStart, committed.ends)
+bool skew = math.max(tAt, qAt, sAt) - math.min(tAt, qAt, sAt) > 60000
+bool lastOnly = skew or f_lastOnly(tStart) or f_lastOnly(qStart) or f_lastOnly(sStart)
+bool vMissing = na(pv) or pv <= 0
+bool vOld = na(vStart) or vStart < committed.ends or statusClock - vStart > 900000 or f_key(vStart) != today or (localMinute >= 570 and hour(vStart, NY) * 60 + minute(vStart, NY) < 570)
+string vStatus = vMissing ? "NO DATA" : vClosed ? "CLOSED" : vOld ? "LAST" : "ASOF"
+bool vCanNotify = f_vixAlerts(vStatus)
+
+f_quoteLabel(float price, int start, bool blue) =>
+    string source = blue and start >= committed.ends ? " BOATS" : ""
+    str.tostring(price, "#.####") + " · " + f_asof(start, committed.ends) + source + (f_lastOnly(start) ? " LAST" : " ASOF")
+// END SHARED
+
+bool debugMode = debugParityMode
+bool csvMode = debugParityMode and alertHost
+bool visualOnly = not alertsAllowed
+plot(showSMA130 and not splitSync ? b.sma : na, "SMA130", color=color.blue, linewidth=2, force_overlay=true)
+plot((b.mature or (csvMode and canonicalRow)) ? b.base : na, "D-base target exposure", color=color.blue, linewidth=2, display=display.data_window)
+plot((b.mature or (csvMode and canonicalRow)) ? b.target : na, "Official confirmed target", color=color.orange, linewidth=3, display=display.data_window)
+plot(live ? candidate.target : na, "Live provisional target", color=color.aqua, linewidth=3, display=display.data_window)
+plot((b.mature or (csvMode and canonicalRow)) ? b.applied * 100 : na, "Applied %", color=color.gray, style=plot.style_stepline, display=display.data_window)
+plot((b.mature or (csvMode and canonicalRow)) ? b.exposure * 100 : na, "Marked exposure %", color=color.teal, display=display.data_window)
+plot(b.mature ? b.retYear * 100 : na, "performance_1y_pct", display=display.data_window)
+plot(b.mature ? b.retQuarter * 100 : na, "performance_3m_pct", display=display.data_window)
+plotshape(showTransitionMarkers and publish and b.target > priorTarget, "Position increased", shape.circle, location.belowbar, color.lime, size=size.tiny, force_overlay=true)
+plotshape(showTransitionMarkers and publish and b.target < priorTarget, "Position reduced", shape.circle, location.abovebar, color.red, size=size.tiny, force_overlay=true)
+plotshape(showTransitionMarkers and publish and b.reason == 100, "Contrarian enter", shape.triangleup, location.belowbar, color.green, size=size.tiny, force_overlay=true)
+plotshape(showTransitionMarkers and publish and b.exitCode > 0, "Contrarian exit", shape.triangledown, location.abovebar, color.red, size=size.tiny, force_overlay=true)
+plotshape(showTransitionMarkers and publish and b.stopped, "CT1 stop", shape.xcross, location.abovebar, color.orange, size=size.small, force_overlay=true)
+plotshape(showTransitionMarkers and publish and b.pending == 2, "R4 catch-up", shape.diamond, location.belowbar, color.aqua, size=size.tiny, force_overlay=true)
+bgcolor(showContrarianBackground and b.active ? color.new(color.orange, 88) : na, title="Contrarian active", force_overlay=true)
+
+// Separate channels within one alert() stream. Intrabar identity is not
+// durable across a script restart. Deduplicate OFFICIAL keys downstream.
+varip int previewDay = na
+varip float previewSent = na
+varip bool previewChanged = false
+varip int notifiedDay = na
+if alertsAllowed and barstate.isrealtime and publish and (na(notifiedDay) or b.day != notifiedDay)
+    if changed or b.lifted or b.pending == 2 or sendDailyCloseConfirmation
+        string title = changed ? "목표 변경" : previewChanged and previewDay == b.day ? "예상 취소 · 목표 유지" : "목표 유지"
+        string msg = "OFFICIAL dd4d76/" + f_date(b.day) + " · " + title + " " + f_pct(priorTarget) + " → " + f_pct(b.target)
+        msg += "\nR4 " + f_gate(b) + " · 다음 종가 " + f_intent(b) + " · " + f_reason(b.reason)
+        msg += "\n적용 " + f_pct(b.applied * 100) + " · 평가 노출 " + f_pct(b.exposure * 100)
+        alert(msg, alert.freq_all)
+    notifiedDay := b.day
+if alertsAllowed and barstate.isrealtime and live
+    if na(previewDay) or previewDay != targetDay
+        previewDay := targetDay
+        previewSent := b.target
+        previewChanged := false
+    if vCanNotify and not lastOnly and candidate.target != previewSent
+        previewChanged := true
+        previewSent := candidate.target
+        if sendPreview
+            alert("PREVIEW · 변경 가능 " + f_date(targetDay) + " · " + f_pct(candidate.target) + " · " + f_reason(candidate.reason) + " · R4 " + f_gate(candidate) + " · VIX " + vStatus, alert.freq_all)
+
+// CSV schema v1. Bit 22 identifies the version. Presence also marks
+// a canonical row. Detailed CSV is available only on the 15m alert host.
+int flags = 4194304
+flags += b.volRisk ? 1 : 0
+flags += b.spyRisk ? 2 : 0
+flags += b.panic ? 4 : 0
+flags += b.vixLock ? 8 : 0
+flags += b.hard ? 16 : 0
+flags += b.releasing ? 32 : 0
+flags += b.latch ? 64 : 0
+flags += b.cheap ? 128 : 0
+flags += b.eligible ? 256 : 0
+flags += b.active ? 512 : 0
+flags += b.rawActive ? 1024 : 0
+flags += b.confirmed ? 2048 : 0
+flags += b.gate ? 4096 : 0
+flags += b.lifted ? 8192 : 0
+flags += b.blocked ? 16384 : 0
+flags += b.deferred ? 32768 : 0
+flags += b.locked ? 65536 : 0
+flags += b.catchFill ? 131072 : 0
+flags += b.stopped ? 262144 : 0
+plot(csvMode and canonicalRow ? flags : na, "parity_flags_v1", display=display.data_window)
+plot(csvMode and live ? targetDay : na, "debug_preview_day", display=display.data_window)
+plot(csvMode and canonicalRow ? b.shadow : na, "parity_base_shadow_target", display=display.data_window)
+plot(csvMode and canonicalRow ? b.runner : na, "parity_runner_status_code", display=display.data_window)
+plot(csvMode and canonicalRow ? b.sma : na, "parity_contrarian_sma", display=display.data_window)
+plot(csvMode and canonicalRow ? b.reason : na, "parity_reason_code", display=display.data_window)
+plot(csvMode and canonicalRow ? b.day : na, "parity_day", display=display.data_window)
+plot(csvMode and canonicalRow ? b.rows : na, "parity_rows", display=display.data_window)
+plot(csvMode and canonicalRow ? b.price : na, "parity_price", display=display.data_window)
+plot(csvMode and canonicalRow ? b.vix : na, "parity_vix", display=display.data_window)
+plot(csvMode and canonicalRow ? b.rv20 : na, "parity_rv20", display=display.data_window)
+plot(csvMode and canonicalRow ? b.rv40 : na, "parity_rv40", display=display.data_window)
+plot(csvMode and canonicalRow ? b.streak : na, "parity_streak", display=display.data_window)
+plot(csvMode and canonicalRow ? b.grace : na, "parity_grace", display=display.data_window)
+plot(csvMode and canonicalRow ? b.pending : na, "parity_pending", display=display.data_window)
+plot(csvMode and canonicalRow ? b.mark : na, "parity_entry_mark", display=display.data_window)
+plot(csvMode and canonicalRow ? b.cycle : na, "parity_risk_episode", display=display.data_window)
+plot(csvMode and canonicalRow ? b.exitCode : na, "parity_exit_code", display=display.data_window)
+plot(csvMode and canonicalRow ? b.cash : na, "parity_cash", display=display.data_window)
+plot(csvMode and canonicalRow ? b.qty : na, "parity_quantity", display=display.data_window)
+plot(csvMode and canonicalRow ? b.avg : na, "parity_average_entry", display=display.data_window)
+plot(csvMode and canonicalRow ? b.equity : na, "parity_equity", display=display.data_window)
+plot(csvMode and canonicalRow ? b.before : na, "parity_equity_before", display=display.data_window)
+plot(csvMode and canonicalRow ? b.fillQty : na, "parity_fill_qty", display=display.data_window)
+plot(csvMode and canonicalRow ? b.fillPrice : na, "parity_fill_price", display=display.data_window)
+plot(csvMode and canonicalRow ? b.fee : na, "parity_fee", display=display.data_window)
+plot(csvMode and canonicalRow ? b.gross : na, "parity_gross", display=display.data_window)
+plot(csvMode and canonicalRow ? b.anchor : na, "parity_soft_anchor", display=display.data_window)
+plot(csvMode and canonicalRow ? b.campaign : na, "parity_campaign", display=display.data_window)
+plot(csvMode and canonicalRow ? b.age : na, "parity_release_age", display=display.data_window)
+plot(csvMode and canonicalRow ? committed.ends : na, "debug_decision_at", display=display.data_window)
+plot(csvMode and canonicalRow ? decisionDenom : na, "debug_vix_two_final", display=display.data_window)
+plot(csvMode and canonicalRow ? committed.q : na, "debug_regular_qqq", display=display.data_window)
+plot(csvMode and canonicalRow ? committed.sp : na, "debug_regular_spy", display=display.data_window)
+
+f_row(table panel, int row, string labelText, string valueText, color shade, string font) =>
+    table.cell(panel, 0, row, labelText, bgcolor=color.black, text_color=color.white, text_size=font)
+    table.cell(panel, 1, row, valueText, bgcolor=shade, text_color=color.white, text_size=font)
+string corner = switch tablePositionOption
+    "Top Left" => position.top_left
+    "Middle Left" => position.middle_left
+    "Bottom Left" => position.bottom_left
+    "Middle Right" => position.middle_right
+    "Bottom Right" => position.bottom_right
+    => position.top_right
+string fontSize = tableSizeOption == "Tiny" ? size.tiny : tableSizeOption == "Small" ? size.small : size.normal
+var table panel = table.new(corner, 2, 38, border_width=1)
+if barstate.islast
+    color slate = color.rgb(42, 51, 67)
+    color warn = color.rgb(165, 71, 32)
+    color ok = color.rgb(11, 104, 95)
+    bool ready = b.mature
+    string status = not ready ? "NOT READY · " + str.tostring(hasFrame ? readyFrame.book.rows : 0) : stale ? "STALE · 날짜 확인" : f_date(b.day)
+    f_row(panel, 0, "dd4d76", "DATA CHECK · NO ALERTS", slate, fontSize)
+    f_row(panel, 1, "공식일", status, stale or not ready ? warn : ok, fontSize)
+    f_row(panel, 2, "PREVIEW " + f_date(targetDay), splitSync ? "SPLIT SYNC" : live ? f_pct(candidate.target) + " · " + f_reason(candidate.reason) : "—", splitSync or (live and candidate.target != b.target) ? warn : slate, fontSize)
+    f_row(panel, 3, "공식 목표 · 다음 종가", ready ? f_pct(b.target) : "—", stale ? warn : ok, fontSize)
+    f_row(panel, 4, "적용 비중 / 평가 노출", ready ? f_pct(b.applied * 100) + " / " + f_pct(b.exposure * 100) : "—", slate, fontSize)
+    f_row(panel, 5, "상태 / 사유", ready ? f_reason(b.reason) : "—", slate, fontSize)
+    f_row(panel, 6, "Runner / Release", (b.runner == 2 ? "RUNNER" : b.runner == 1 ? "1/2" : "OFF") + (b.releasing ? " · PENDING " + str.tostring(b.age) : ""), b.runner == 2 ? warn : slate, fontSize)
+    f_row(panel, 7, "Contrarian", b.active ? "ON · Grace " + str.tostring(b.grace) + "/3" : "OFF · " + str.tostring(b.streak) + "/3", b.active ? warn : slate, fontSize)
+    f_row(panel, 8, "R4", ready ? f_gate(b) : "NOT READY", b.gate or b.deferred ? warn : ok, fontSize)
+    f_row(panel, 9, "다음 종가", ready and not stale ? f_intent(b) : "—", b.pending == 2 ? warn : slate, fontSize)
+    f_row(panel, 10, "CT1 / 진입 종가", b.stopped ? "손절 · 잠금" : b.locked ? "재진입 잠금" : na(b.mark) ? "—" : str.tostring(b.mark, "#.####"), b.locked ? warn : slate, fontSize)
+    f_row(panel, 11, "Hard risk / VIX", ready ? (b.hard ? "ON" : "OFF") + " / " + str.tostring(b.vix, "#.##") : "NOT READY", b.hard ? warn : slate, fontSize)
+    f_row(panel, 12, "RV20 / RV40", f_pct(100 * b.rv20) + " / " + f_pct(100 * b.rv40), b.volRisk ? warn : slate, fontSize)
+    f_row(panel, 13, "TQQQ / SMA130", str.tostring(b.price, "#.####") + " / " + str.tostring(b.sma, "#.####"), slate, fontSize)
+    f_row(panel, 14, "Cheap / Ratio", (b.cheap ? "YES" : "NO") + " / " + f_pct(100 * b.price / b.sma), slate, fontSize)
+    f_row(panel, 15, "1Y / 3M PERF", f_pct(b.retYear * 100) + " / " + f_pct(b.retQuarter * 100), slate, fontSize)
+    if debugMode
+        f_row(panel, 16, "Rows / Base", str.tostring(b.rows) + " / " + f_pct(b.base), slate, fontSize)
+        f_row(panel, 17, "Campaign / Soft", str.tostring(b.campaign) + " / " + str.tostring(b.anchor), slate, fontSize)
+        f_row(panel, 18, "Qty / Cash", str.tostring(b.qty) + " / " + str.tostring(b.cash), slate, fontSize)
+        f_row(panel, 19, "Equity / Fill", str.tostring(b.equity) + " / " + str.tostring(b.fillQty), slate, fontSize)
+
+    f_row(panel, 20, (useFinal ? "VIX 일봉 종료 ET" : "VIX 분봉 시작 ET"), str.tostring(pv, "#.##") + " · " + f_asof(vStart, committed.ends) + " " + vStatus, vStatus == "LAST" ? warn : slate, fontSize)
+    f_row(panel, 21, "TQQQ · ET", f_quoteLabel(pt, tStart, tBlue), f_lastOnly(tStart) ? warn : slate, fontSize)
+    f_row(panel, 22, "QQQ · ET", f_quoteLabel(pq, qStart, qBlue), f_lastOnly(qStart) ? warn : slate, fontSize)
+    f_row(panel, 23, "SPY · ET", f_quoteLabel(ps, sStart, sBlue), f_lastOnly(sStart) ? warn : slate, fontSize)
+    string hostInfo = timeframe.isdaily ? "1D · 장외 틱 제한" : syminfo.session + (barstate.isrealtime ? "" : " · LAST")
+    hostInfo += alertHost ? (enableAlerts ? " · ALERT ON" : " · ALERT OFF") : " · VISUAL ONLY"
+    f_row(panel, 24, "호스트 / ETF", hostInfo + (skew ? " · 시각 불일치" : ""), skew or timeframe.isdaily ? warn : slate, fontSize)
+    f_row(panel, 25, "초기화", light ? "일봉 사용 · 2026-09-21부터 마감 분봉" : "마감 분봉", light ? warn : slate, fontSize)
+    f_row(panel, 26, "판단 ET / R4 분모", ready ? str.format_time(committed.ends, "HH:mm", NY) + " / " + str.tostring(decisionDenom, "#.##") : "—", slate, fontSize)
+    if hasFrame
+        f_row(panel, 27, "DIAG raw / aligned", str.tostring(readyFrame.rawRows) + " / " + str.tostring(readyFrame.alignedRows), warn, fontSize)
+        f_row(panel, 28, "DIAG valid / taken", str.tostring(readyFrame.eligibleRows) + " / " + str.tostring(readyFrame.book.rows), warn, fontSize)
+        f_row(panel, 29, "DIAG history first", f_date(readyFrame.rawFirst), slate, fontSize)
+        f_row(panel, 30, "DIAG accepted first", f_date(readyFrame.acceptedFirst), slate, fontSize)
+        f_row(panel, 31, "DIAG last good / row", f_date(readyFrame.lastGood) + " / " + f_date(readyFrame.win.day), slate, fontSize)
+        f_row(panel, 32, "DIAG first gap", f_date(readyFrame.firstGap) + " " + readyFrame.gapReason, warn, fontSize)
+        f_row(panel, 33, "DIAG current", readyFrame.currentReason == "" ? "OK" : readyFrame.currentReason, warn, fontSize)
+        f_row(panel, 34, "DIAG VIX bars / cut", str.tostring(readyFrame.intrabars) + " / " + str.tostring(readyFrame.decision, "#.##"), slate, fontSize)
+        f_row(panel, 35, "DIAG VIX prev1 / 2", str.tostring(readyFrame.vx1, "#.##") + " / " + str.tostring(readyFrame.vx2, "#.##"), slate, fontSize)
+        f_row(panel, 36, "DIAG QQQ / SPY day", f_date(readyFrame.qDay) + " / " + f_date(readyFrame.spDay), slate, fontSize)
+        f_row(panel, 37, "DIAG ends ET T/Q/S", str.format_time(readyFrame.win.ends, "HH:mm", NY) + " / " + str.format_time(readyFrame.qEnd, "HH:mm", NY) + " / " + str.format_time(readyFrame.spEnd, "HH:mm", NY), slate, fontSize)
+    else
+        f_row(panel, 27, "DIAG", "NO DAILY FRAME", warn, fontSize)
