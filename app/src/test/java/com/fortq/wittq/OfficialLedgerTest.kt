@@ -169,4 +169,28 @@ class OfficialLedgerTest {
         assertEquals(LocalDate.parse("2026-11-25"), UsSessions.previous(d))
         assertEquals(LocalDate.parse("2026-07-06"), UsSessions.next(LocalDate.parse("2026-07-02")))
     }
+
+    @Test fun reverseUnitsAndVixNoticePolicy() {
+        val official = book(d).advance(null, ::cut) { _, _ -> }
+        val original = official.state.account
+        val scaled = official.resume(official.signal.tqqqClose * 4)
+        assertEquals(original.quantity / 4, scaled.account.quantity, 1e-8)
+        assertEquals(original.cash, scaled.account.cash, 0.0)
+        assertEquals(original.equity(official.signal.tqqqClose),
+            scaled.account.equity(official.signal.tqqqClose * 4), 1e-8)
+        val at = next.atTime(11, 0).atZone(UsSessions.zone).toInstant().toEpochMilli()
+        fun preview(time: Long, v: Print, held: Boolean = false) = book(d).view(official,
+            emptyList(), List(3) { Print(50.0, time) } + v, time,
+            held = if (held) setOf("^VIX") else emptySet())
+        val good = preview(at, Print(46.1, at))
+        assertTrue(good.previewNotice)
+        val last = preview(at, Print(46.1, at - 301_000))
+        assertFalse(last.previewNotice)
+        assertEquals(good.preview, last.preview)
+        assertFalse(preview(at, Print(46.1, at), true).previewNotice)
+        assertTrue(preview(end + 3600_000, Print(46.1, end), true).previewNotice)
+        val none = preview(at, Print(Double.NaN, at))
+        assertNull(none.display().previewDate)
+        assertFalse(none.previewNotice)
+    }
 }

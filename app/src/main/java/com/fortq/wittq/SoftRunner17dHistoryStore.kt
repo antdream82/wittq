@@ -78,6 +78,29 @@ class SoftRunner17dHistoryStore private constructor(context: Context) :
     fun processedSplits(symbol: String): Set<String>? =
         getMeta(splitKey(symbol))?.splitToSequence(',')?.filter { it.isNotEmpty() }?.toSet()
 
+    internal fun events(symbol: String): Set<String> =
+        getMeta("scheduled_$symbol")?.split(',')?.filter { it.isNotEmpty() }?.toSet().orEmpty()
+
+    internal fun recordEvents(symbol: String, ids: List<String>) {
+        if (ids.isEmpty()) return
+        val updated = (events(symbol) + ids).associateBy { it.effective() }.values.toSortedSet()
+        if (updated != events(symbol)) putMeta("scheduled_$symbol", updated.joinToString(","))
+    }
+
+    internal fun checkedSlot(symbol: String) = getMeta("checked_$symbol")
+    internal fun markChecked(symbol: String, slot: String) = putMeta("checked_$symbol", slot)
+    internal fun unitVersion(symbol: String) = getMeta("units_$symbol")?.toLong() ?: 0L
+    internal fun matchesScale(symbol: String, day: LocalDate, ratio: Double): Boolean {
+        val id = getMeta("scale_$symbol") ?: return false
+        return id.effective() == day && kotlin.math.abs(id.shareRatio() / ratio - 1) <= .005
+    }
+
+    internal fun identifyScale(symbol: String, event: String) {
+        check(matchesScale(symbol, event.effective(), event.shareRatio()))
+        val history = processedSplits(symbol).orEmpty().filterNot { it.effective() == event.effective() }
+        putMeta(splitKey(symbol), (history + event).sorted().joinToString(","))
+    }
+
     private fun insertBar(
         db: SQLiteDatabase,
         canonicalSymbol: String,
@@ -139,6 +162,7 @@ class SoftRunner17dHistoryStore private constructor(context: Context) :
         sourceRange: String,
         fetchedAtMillis: Long = System.currentTimeMillis(),
         minRows: Int,
+        scaleId: String? = null,
     ): Int {
         val canonicalSymbol = canonicalSymbol(symbol)
         val bars = canonicalBars(data)
@@ -162,6 +186,10 @@ class SoftRunner17dHistoryStore private constructor(context: Context) :
             }
             putMeta(bootstrapKey(symbol), BOOTSTRAP_VERSION)
             putMeta(splitKey(symbol), data.splitIds.sorted().joinToString(","))
+            if (canonicalSymbol != "^VIX") {
+                putMeta("units_$symbol", (unitVersion(symbol) + 1).toString())
+                if (scaleId != null) putMeta("scale_$symbol", scaleId)
+            }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -252,7 +280,8 @@ class SoftRunner17dHistoryStore private constructor(context: Context) :
     fun clearSymbol(symbol: String) {
         val canonicalSymbol = canonicalSymbol(symbol)
         writableDatabase.delete(TABLE_BARS, "symbol = ?", arrayOf(canonicalSymbol))
-        writableDatabase.delete(TABLE_META, "meta_key IN (?, ?)", arrayOf(bootstrapKey(symbol), splitKey(symbol)))
+        writableDatabase.delete(TABLE_META, "meta_key IN (?, ?, ?, ?, ?, ?)", arrayOf(bootstrapKey(symbol),
+            splitKey(symbol), "scheduled_$symbol", "units_$symbol", "scale_$symbol", "checked_$symbol"))
     }
 
     private fun putMeta(key: String, value: String) {

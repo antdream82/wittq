@@ -128,4 +128,144 @@ class QuoteCycleTest {
         assertEquals(first.official, poll().official)
         assertTrue(requests.isEmpty())
     }
+
+    // Actual worker data path with independent daily, minute and event publication clocks.
+    private inner class Feed(val symbol: String, val ratio: Double) {
+        val context: Context = RuntimeEnvironment.getApplication()
+        val store = SoftRunner17dHistoryStore.get(context)
+        val target = UsSessions.next(day)
+        val id = "$target=$ratio"
+        val dailyRequests = mutableListOf<Pair<String, LocalDate>>()
+        var at = end + 1800_000L
+        var report = false
+        var adjusted = false
+        var trading = false
+        var crash = false
+        var delayed = false
+        var oldReference = false
+        fun clock(hour: Int, minute: Int = 5) {
+            at = target.minusDays(if (hour >= 20) 1 else 0).atTime(hour, minute)
+                .atZone(UsSessions.zone).toInstant().toEpochMilli()
+        }
+        suspend fun poll() = Dd4d76DataSource.load(context, at, { key, from, _, interval ->
+            val affected = key == symbol
+            val ids = if (report && affected) setOf(id) else emptySet()
+            val price = if (key == "^VIX") 20.0 else 100.0
+            when (interval) {
+                "1d" -> {
+                    val begin = (from * 1000).inNewYork().toLocalDate()
+                    dailyRequests += key to begin
+                    val days = UsSessions.sessions(begin, day).toList()
+                    val value = if (affected && adjusted) price / ratio else price
+                    MarketData(value, price, days.map { value }, days.map(UsSessions::cutoff),
+                        if (key == "^VIX") end + 900_000 else end, splitIds = ids)
+                }
+                "15m" -> MarketData(price, price, listOf(price), listOf(end - 900_000), end)
+                else -> {
+                    val stamp = if (affected && delayed) end else at - 1000
+                    val value = if (affected && (trading || crash)) price / ratio else price
+                    val ref = if (affected && adjusted && !oldReference) price / ratio else price
+                    MarketData(value, ref, listOf(value), listOf(stamp), stamp, splitIds = ids)
+                }
+            }
+        }) {}
+        fun assertPaused(view: Dd4d76AppSnapshot) {
+            assertFalse(view.previewNotice)
+            assertTrue(view.statusMessage, view.statusMessage.contains("SPLIT SYNC"))
+            assertNull(view.display().previewDate)
+        }
+    }
+
+    private fun exercise(symbol: String, ratio: Double) = runBlocking {
+        val f = Feed(symbol, ratio)
+        val original = f.poll()
+        val version = f.store.unitVersion(symbol)
+        f.report = true
+        f.clock(20)
+        f.dailyRequests.clear()
+        f.assertPaused(f.poll())
+        assertEquals(3, f.dailyRequests.size)
+        assertTrue(f.dailyRequests.all { it.second > day.minusDays(40) })
+        assertEquals(setOf(f.id), f.store.events(symbol))
+        assertEquals(version, f.store.unitVersion(symbol))
+        f.store.close()
+        f.report = false
+        f.trading = true
+        f.clock(6)
+        if (symbol != "SPY") f.assertPaused(f.poll())
+        f.clock(8)
+        f.delayed = true
+        f.assertPaused(f.poll())
+        f.delayed = false
+        f.clock(8, 10)
+        f.assertPaused(f.poll()) // minutes already adjusted, history pending
+        f.adjusted = true
+        f.trading = false
+        f.clock(8, 15)
+        f.assertPaused(f.poll()) // history adjusted first
+        f.trading = true
+        f.oldReference = true
+        f.clock(10)
+        f.assertPaused(f.poll())
+        f.oldReference = false
+        f.clock(10, 10)
+        val fresh = f.poll()
+        assertTrue(fresh.statusMessage, fresh.previewNotice)
+        assertEquals(original.official, fresh.official)
+        assertEquals(original.preview.finalTarget, fresh.preview.finalTarget, 0.0)
+        assertEquals(original.preview.equity, fresh.preview.equity, 1e-7)
+        assertEquals(if (symbol == "TQQQ") 100.0 / ratio else 100.0, fresh.sma130History.last()!!, 1e-9)
+        assertEquals(version + 1, f.store.unitVersion(symbol))
+        assertEquals(setOf(f.id), f.store.processedSplits(symbol))
+        assertEquals(1, f.dailyRequests.count { it.second < day.minusYears(4) })
+        f.store.close()
+        f.clock(10, 15)
+        f.report = true
+        f.dailyRequests.clear()
+        val again = f.poll()
+        assertTrue(f.dailyRequests.isEmpty())
+        assertEquals(fresh.preview, again.preview)
+        assertEquals(version + 1, f.store.unitVersion(symbol))
+        assertEquals(original.official, OfficialLedger(f.store.readableDatabase).last()!!.signal)
+    }
+
+    @Test fun tqqqTwoForOne() = exercise("TQQQ", 2.0)
+    @Test fun tqqqReverse() = exercise("TQQQ", .25)
+    @Test fun qqqIndependentUnits() = exercise("QQQ", 2.0)
+    @Test fun spyIndependentUnits() = exercise("SPY", 2.0)
+
+    @Test fun missedEveningAndDelayedEventAfterEventlessRepair() = runBlocking {
+        val f = Feed("TQQQ", 2.0)
+        val original = f.poll()
+        f.adjusted = true
+        f.trading = true
+        f.clock(11)
+        val repaired = f.poll()
+        assertTrue(repaired.previewNotice)
+        assertEquals(50.0, repaired.priceHistory.last(), 0.0)
+        assertEquals(original.official, repaired.official)
+        val version = f.store.unitVersion(f.symbol)
+        f.report = true
+        f.clock(12)
+        val late = f.poll()
+        assertTrue(late.statusMessage, late.previewNotice)
+        assertEquals(repaired.preview, late.preview)
+        assertEquals(version, f.store.unitVersion(f.symbol))
+        assertEquals(setOf(f.id), f.store.processedSplits(f.symbol))
+        assertEquals(50.0, late.priceHistory.last(), 0.0)
+    }
+
+    @Test fun realCrashDoesNotRescale() = runBlocking {
+        val f = Feed("TQQQ", 2.0)
+        f.poll()
+        val v = f.store.unitVersion(f.symbol)
+        f.crash = true
+        f.clock(12)
+        val view = f.poll()
+        assertTrue(view.previewNotice)
+        assertEquals(50.0, view.preview.tqqqClose, 0.0)
+        assertEquals(100.0, view.priceHistory.last(), 0.0)
+        assertEquals(v, f.store.unitVersion(f.symbol))
+        assertTrue(f.store.processedSplits(f.symbol)!!.isEmpty())
+    }
 }

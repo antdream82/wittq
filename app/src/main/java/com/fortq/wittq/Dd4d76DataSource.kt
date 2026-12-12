@@ -30,19 +30,41 @@ object Dd4d76DataSource {
         val vix = symbols.last()
         val finalAt = UsSessions.cutoff(through) + SessionQuotes.bucket
 
-        suspend fun syncDaily(symbol: String): MarketData {
+        val watch = SplitWatch(store, now, through)
+        suspend fun syncDaily(
+            symbol: String, resumedDay: LocalDate? = null, audited: Map<LocalDate, Double>? = null,
+        ): MarketData {
+            val old = store.read(symbol)
+            val end = resumedDay ?: through
             val sync = DailyHistorySync.prepare(
-                symbol, store.read(symbol), start, nowMillis, store.processedSplits(symbol),
+                symbol, old, start, nowMillis, store.processedSplits(symbol), resumedDay,
             ) { from ->
-                requireNotNull(fetch(symbol, from.atStartOfDay(UsSessions.zone).toEpochSecond(), until, "1d")) {
+                val feed = requireNotNull(fetch(symbol, from.atStartOfDay(UsSessions.zone).toEpochSecond(), until, "1d")) {
                     "$symbol 일봉 수신 실패"
                 }
+                watch.remember(symbol, feed)
+                feed.copy(splitIds = watch.events(symbol, end))
             }
+            if (audited != null) {
+                val replacement = sync.bars.dailyMap()
+                require(audited.filterKeys { it <= through }.all { (date, price) -> replacement[date] == price }) {
+                    "SPLIT SYNC $symbol · 중첩 시세 변경"
+                }
+            }
+            watch.verify(symbol, old, sync, end)
             if (sync.replace) {
-                store.replaceBootstrap(symbol, sync.bars, "daily-full", nowMillis, sync.bars.history.size)
+                val prior = old?.dailyMap()
+                val last = prior?.keys?.maxOrNull()
+                val scaleId = last?.let { d ->
+                    val adjusted = sync.bars.dailyMap()[d] ?: return@let null
+                    val ratio = prior.getValue(d) / adjusted
+                    if (kotlin.math.abs(ratio - 1) > .01) "${UsSessions.next(d)}=$ratio" else null
+                }
+                store.replaceBootstrap(symbol, sync.bars, "daily-full", nowMillis, sync.bars.history.size, scaleId)
             } else {
                 store.upsert(symbol, sync.bars, "daily-overlap", nowMillis)
             }
+            if (resumedDay != null) return requireNotNull(store.read(symbol))
             StockApiEngine.publishSyncedQuote(context, symbol, sync.bars, nowMillis)
             // A retry can reuse validated peers even if another feed was delayed.
             val marker = if (symbol == vix) "final" else "daily-$symbol"
@@ -66,7 +88,7 @@ object Dd4d76DataSource {
             if (missing || due && (validated == null || validated < requiredDay))
                 syncDaily(symbol) else requireNotNull(stored)
         }.toMutableList()
-        val book = SessionBook(data, through)
+        var book = SessionBook(data, through)
         if (due) {
             val next = prior?.let { UsSessions.next(it.day) } ?: through
             val minutes = requireNotNull(fetch(vix,
@@ -78,14 +100,13 @@ object Dd4d76DataSource {
         val official = requireNotNull(ledger.last())
         val marks = ledger.marks()
         val close = official.input
-        val fallback = listOf(close.tqqqClose, close.qqqClose, close.spyClose, close.vixClose)
         fun quotes(ticks: List<MarketData?>): List<Print> {
             val update = cache.edit()
             val result = data.mapIndexed { i, daily ->
                 val key = symbols[i]
-                val splits = store.processedSplits(key).toString()
+                val splits = store.unitVersion(key).toString()
                 val local = Print(Double.fromBits(cache.getLong("$key-price", 0)), cache.getLong(key, 0))
-                val basis = Print(fallback[i], official.decisionAt)
+                val basis = Print(if (i == 3) close.vixClose else daily.history.last(), official.decisionAt)
                 val held = if (local.at in basis.at..nowMillis && local.price.isFinite() && local.price > 0 &&
                     cache.getString("$key-splits", null) == splits) local else basis
                 val quote = SessionQuotes.latest(daily, ticks[i], nowMillis, held)
@@ -103,12 +124,13 @@ object Dd4d76DataSource {
         if (due || Dd4d76SnapshotStore.read(context)?.let {
                 it.officialDate != through.toString() || it.stale
             } != false || !Dd4d76Notifier.hasProcessed(context, through.toString())) {
-            publishOfficial(book.view(official, marks, saved, nowMillis, held = symbols.toSet()))
+            publishOfficial(book.view(official, marks, saved, nowMillis, held = symbols.toSet(),
+                pause = "시세 확인 중"))
         }
 
         var throttled = YahooBackoff.remaining(context) > 0
-        suspend fun optional(request: suspend () -> MarketData?): MarketData? {
-            if (throttled) return null
+        suspend fun optional(network: Boolean = true, request: suspend () -> MarketData?): MarketData? {
+            if (network && throttled) return null
             return try {
                 request()
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -149,9 +171,26 @@ object Dd4d76DataSource {
             }
             if (ticks[i] == null) held += symbol
         }
+        var splitSync = false
+        for (i in 0..2) {
+            val key = symbols[i]
+            val checked = optional(network = false) {
+                watch.check(key, data[i], ticks[i], { from, to ->
+                    optional { fetch(key, from.atStartOfDay(UsSessions.zone).toEpochSecond(), to, "1d") }
+                }, { day, audit -> optional { syncDaily(key, day, audit) } })
+            }
+            if (checked == null) {
+                splitSync = true
+                ticks[i] = null
+            } else if (checked !== data[i]) {
+                data[i] = checked
+                book = SessionBook(data, through)
+            }
+        }
         val updated = quotes(ticks)
         val finalPending = nowMillis >= finalAt && cache.getString("final", null) != through.toString()
-        return book.view(official, marks, updated, nowMillis, throttled, held, finalPending)
+        return book.view(official, marks, updated, nowMillis, throttled, held, finalPending,
+            if (splitSync) "SPLIT SYNC" else null)
     }
 }
 
@@ -201,7 +240,7 @@ internal class SessionBook(data: List<MarketData>, private val through: LocalDat
 
     fun view(
         committed: Official, marks: List<Mark>, quotes: List<Print>, now: Long, throttled: Boolean = false,
-        held: Set<String> = emptySet(), finalPending: Boolean = false,
+        held: Set<String> = emptySet(), finalPending: Boolean = false, pause: String? = null,
     ): Dd4d76AppSnapshot {
         require(committed.day == through && through == UsSessions.latestOfficial(now.inNewYork()))
         val date = UsSessions.next(through)
@@ -209,7 +248,10 @@ internal class SessionBook(data: List<MarketData>, private val through: LocalDat
         val history = dates.map { d -> if (d == through) row(d, committed.input.vixClose) else row(d) }
         val preview = Dd4d76Bar(date, quotes[1].price, quotes[0].price, quotes[2].price, quotes[3].price)
         val state = committed.resume(history.last().tqqqClose)
-        val signal = Dd4d76Replay.replay(history + preview, 0, prior = state).signals.single()
+        val vixStatus = SessionQuotes.vixStatus(quotes[3], now, "^VIX" in held)
+        val blocked = pause ?: if (vixStatus == "NO DATA") "VIX NO DATA" else null
+        val signal = if (blocked == null) Dd4d76Replay.replay(history + preview, 0, prior = state).signals.single()
+            else committed.signal
         val prices = history.map { it.tqqqClose }
         val detail = SessionQuotes.describe(quotes, now, symbols.map { it in held })
         val warning = when {
@@ -218,13 +260,13 @@ internal class SessionBook(data: List<MarketData>, private val through: LocalDat
             else -> ""
         }
         return Dd4d76AppSnapshot(
-            committed.signal, signal, through, date,
+            committed.signal, signal, through, if (blocked == null) date else through,
             prices.takeLast(120), SoftRunner17dIndicators.simpleMovingAverage(prices, 130).takeLast(120),
             marks.performance(12), marks.performance(6), marks.performance(3),
             symbols.zip(maps.map { it.keys.maxOrNull() }).toMap(), now, false,
             "OFFICIAL $through · VIX ${committed.input.vixClose} @${UsSessions.close(through)} ET" +
-                "\nPREVIEW $date ET$warning\n$detail", committed.previousR4,
-            previewNotice = !throttled && symbols.take(3).none { it in held } &&
+                (blocked?.let { "\n$it$warning" } ?: "\nPREVIEW $date ET$warning\n$detail"), committed.previousR4,
+            previewNotice = blocked == null && vixStatus != "LAST" && !throttled && symbols.take(3).none { it in held } &&
                 SessionQuotes.aligned(quotes) && quotes.take(3).all { SessionQuotes.recent(it, now) },
             finalPending = finalPending,
         )

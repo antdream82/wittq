@@ -74,7 +74,8 @@ internal fun Dd4d76AppSnapshot.display(): Dd4d76WidgetSnapshot = with(official) 
         String.format(Locale.US, "적용 %.2f%% · 실노출 %.3f%%", account.applied * 100, exposure * 100),
         String.format(Locale.US, "RV20 %.2f%% · RV40 %.2f%% · 위험 %s", rv20 * 100, rv40 * 100,
             if (volRisk) "ON" else "OFF"),
-        tqqqClose, tqqqSma130, tqqqSma130Ratio, priceHistory, sma130History,
+        priceHistory.lastOrNull() ?: tqqqClose, sma130History.lastOrNull() ?: tqqqSma130,
+        tqqqSma130Ratio, priceHistory, sma130History,
         trailingReturn1y, trailingReturn6m, trailingReturn3m, statusMessage, stale, updatedAtMillis,
     )
 }

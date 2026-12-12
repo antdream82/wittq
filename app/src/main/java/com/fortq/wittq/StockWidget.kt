@@ -201,7 +201,7 @@ private fun Dd4d76Content(
     }
     val officialHeadline = targetHeadline("OFFICIAL 다음 목표", snapshot.officialTarget)
     val previewHeadline = if (snapshot.previewDate != null) targetHeadline("PREVIEW ${snapshot.previewDate.takeLast(5)}", snapshot.previewTarget)
-        else TargetHeadline("PREVIEW", "—")
+        else TargetHeadline("PREVIEW", if ("SPLIT SYNC" in snapshot.statusMessage) "SPLIT SYNC" else "—")
     val statusColor = if (snapshot.stale) Color(0xFFFF453A) else Color(0xFFB0B0B5)
 
     Box(

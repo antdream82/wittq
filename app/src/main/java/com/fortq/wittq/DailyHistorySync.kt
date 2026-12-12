@@ -51,6 +51,9 @@ internal data class DailyHistorySync(val bars: MarketData, val replace: Boolean)
             start: LocalDate,
             nowMillis: Long,
             processedSplits: Set<String>? = emptySet(),
+            // A resumed ETF can have a newly adjusted prior close before today's
+            // regular quote metadata changes. Still require same-day overlap proof.
+            resumedDay: LocalDate? = null,
             fetch: suspend (LocalDate) -> MarketData,
         ): DailyHistorySync {
             val expected = UsSessions.latestOfficial(nowMillis.inNewYork())
@@ -74,13 +77,18 @@ internal data class DailyHistorySync(val bars: MarketData, val replace: Boolean)
                     UsSessions.previous(through) else through
                 val days = UsSessions.sessions(begin, end).toList()
                 for (day in days) require(day in prices) { "$symbol 거래일 누락 $day" }
-                validateClose(symbol, response, end, prices.getValue(end), nowMillis)
+                if (resumedDay == null || symbol == "^VIX") {
+                    validateClose(symbol, response, end, prices.getValue(end), nowMillis)
+                } else {
+                    require(resumedDay == UsSessions.next(end) && resumedDay == nowMillis.inNewYork().toLocalDate())
+                    require(response.regularMarketTimeMillis?.let { it in UsSessions.cutoff(end)..nowMillis } == true)
+                }
                 val quoteDate = requireNotNull(response.regularMarketTimeMillis).inNewYork().toLocalDate()
                 // A legacy intraday row may be present locally. Never use it as evidence
                 // of finality. Only write completed sessions from this fresh request.
                 return response.copy(
                     splitIds = response.splitIds.filterTo(sortedSetOf()) {
-                        LocalDate.parse(it.substringBefore('=')) in begin..quoteDate
+                        symbol != "^VIX" && it.effective() in begin..(resumedDay ?: minOf(through, quoteDate))
                     },
                     timestamps = days.map { it.atTime(UsSessions.open).atZone(UsSessions.zone).toInstant().toEpochMilli() },
                     history = days.map(prices::getValue),

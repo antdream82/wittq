@@ -52,12 +52,22 @@ internal object SessionQuotes {
         return stamps.max() - stamps.min() <= 60_000L
     }
 
+    fun valid(quote: Print, now: Long) =
+        quote.price.isFinite() && quote.price > 0 && quote.at in 1..now
+
+    fun vixStatus(quote: Print, now: Long, held: Boolean): String = when {
+        !valid(quote, now) -> "NO DATA"
+        !UsSessions.vixOpen(now.inNewYork()) -> "CLOSED"
+        held || now - quote.at > 300_000L || !UsSessions.vixOpen(quote.at.inNewYork()) -> "LAST"
+        else -> "ASOF"
+    }
+
     private val fmt = DateTimeFormatter.ofPattern("MM/dd HH:mm")
     fun describe(quotes: List<Print>, now: Long, held: List<Boolean> = List(4) { false }): String {
         val names = listOf("TQQQ", "QQQ", "SPY", "VIX")
         return quotes.mapIndexed { i, quote ->
             val kind = when {
-                i == 3 && !UsSessions.vixOpen(now.inNewYork()) -> "CLOSED"
+                i == 3 -> vixStatus(quote, now, held[i])
                 held[i] || (i != 3 && !recent(quote, now)) || now - quote.at > 5 * 60_000 -> "LAST"
                 else -> "ASOF"
             }
