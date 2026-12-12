@@ -4,7 +4,6 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
-import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
@@ -32,8 +31,6 @@ class SoftRunner17dHistoryStore private constructor(context: Context) :
         val timestamp: Long,
         val close: Double,
     )
-
-    private val newYorkZone: ZoneId = ZoneId.of("America/New_York")
 
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -72,17 +69,14 @@ class SoftRunner17dHistoryStore private constructor(context: Context) :
         if (oldVersion < 1) onCreate(db)
     }
 
-    private fun canonicalBars(data: MarketData): List<CanonicalBar> {
-        // One durable row per NY trading date. If a response ever contains more
-        // than one timestamp for a date, keep the latest occurrence deterministically.
-        val byDate = linkedMapOf<LocalDate, CanonicalBar>()
-        data.safeTimestamps().zip(data.safeHistory()).forEach { (timestamp, close) ->
-            if (!close.isFinite() || close <= 0.0) return@forEach
-            val date = Instant.ofEpochMilli(timestamp).atZone(newYorkZone).toLocalDate()
-            byDate[date] = CanonicalBar(date, timestamp, close)
-        }
-        return byDate.values.sortedBy { it.date }
-    }
+    private fun canonicalBars(data: MarketData): List<CanonicalBar> =
+        data.dailyMap().map { (date, close) -> CanonicalBar(date, timestampForDate(date), close) }
+            .sortedBy { it.date }
+
+    // A missing marker denotes a pre-migration history. An empty marker is an
+    // audited history with no splits. Store it in the same transaction as prices.
+    fun processedSplits(symbol: String): Set<String>? =
+        getMeta(splitKey(symbol))?.splitToSequence(',')?.filter { it.isNotEmpty() }?.toSet()
 
     private fun insertBar(
         db: SQLiteDatabase,
@@ -123,7 +117,8 @@ class SoftRunner17dHistoryStore private constructor(context: Context) :
         db.beginTransaction()
         try {
             for (bar in bars) {
-                if (insertBar(db, canonicalSymbol, bar, sourceRange, fetchedAtMillis)) changed += 1
+                check(insertBar(db, canonicalSymbol, bar, sourceRange, fetchedAtMillis))
+                changed += 1
             }
             db.setTransactionSuccessful()
         } finally {
@@ -165,18 +160,8 @@ class SoftRunner17dHistoryStore private constructor(context: Context) :
                 }
                 inserted += 1
             }
-            val meta = ContentValues().apply {
-                put("meta_key", bootstrapKey(symbol))
-                put("meta_value", BOOTSTRAP_VERSION)
-            }
-            check(
-                db.insertWithOnConflict(
-                    TABLE_META,
-                    null,
-                    meta,
-                    SQLiteDatabase.CONFLICT_REPLACE,
-                ) != -1L,
-            ) { "Failed to mark canonical $symbol bootstrap complete" }
+            putMeta(bootstrapKey(symbol), BOOTSTRAP_VERSION)
+            putMeta(splitKey(symbol), data.splitIds.sorted().joinToString(","))
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -267,7 +252,7 @@ class SoftRunner17dHistoryStore private constructor(context: Context) :
     fun clearSymbol(symbol: String) {
         val canonicalSymbol = canonicalSymbol(symbol)
         writableDatabase.delete(TABLE_BARS, "symbol = ?", arrayOf(canonicalSymbol))
-        writableDatabase.delete(TABLE_META, "meta_key = ?", arrayOf(bootstrapKey(symbol)))
+        writableDatabase.delete(TABLE_META, "meta_key IN (?, ?)", arrayOf(bootstrapKey(symbol), splitKey(symbol)))
     }
 
     private fun putMeta(key: String, value: String) {
@@ -275,12 +260,12 @@ class SoftRunner17dHistoryStore private constructor(context: Context) :
             put("meta_key", key)
             put("meta_value", value)
         }
-        writableDatabase.insertWithOnConflict(
+        check(writableDatabase.insertWithOnConflict(
             TABLE_META,
             null,
             values,
             SQLiteDatabase.CONFLICT_REPLACE,
-        )
+        ) != -1L) { "Failed to persist $key" }
     }
 
     private fun getMeta(key: String): String? = readableDatabase.query(
@@ -294,6 +279,8 @@ class SoftRunner17dHistoryStore private constructor(context: Context) :
     ).use { cursor ->
         if (cursor.moveToFirst()) cursor.getString(0) else null
     }
+
+    private fun splitKey(symbol: String) = "splits_v1_${canonicalSymbol(symbol)}"
 
     private fun bootstrapKey(symbol: String): String =
         "bootstrap_${canonicalSymbol(symbol)}"

@@ -9,6 +9,8 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Shader
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.DpSize
@@ -45,33 +47,23 @@ class StockWidget : GlanceAppWidget() {
 
     @SuppressLint("RestrictedApi")
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val snapshot = Dd4d76SnapshotStore.read(context)
-        if (snapshot == null && Dd4d76SnapshotStore.getError(context) == null) {
+        val store = Dd4d76SnapshotStore
+        if (store.read(context)?.stale != false && store.getError(context) == null) {
             AutoRefreshScheduler.ensureStockNow(context)
         }
 
-        val lastError = Dd4d76SnapshotStore.getError(context)
-        val refreshDiagnostics = AutoRefreshScheduler.diagnostics(context)
-        val actualAttemptAt = if (snapshot != null) {
-            snapshot.updatedAtMillis
-        } else {
-            Dd4d76SnapshotStore.getErrorAt(context)
-        }
-        val lastUpdate = if (actualAttemptAt > 0L) {
-            SimpleDateFormat("MM/dd HH:mm", Locale.getDefault()).format(Date(actualAttemptAt))
-        } else {
-            "waiting"
-        }
-
         provideContent {
+            val revision = store.revision.collectAsState().value
+            val snapshot = remember(revision) { store.read(context) }
             if (snapshot == null) {
-                ErrorContent(lastError ?: "Initializing local dd4d76 history...", lastUpdate)
+                val error = store.getError(context)
+                val attempt = store.getErrorAt(context)
+                ErrorContent(error, attempt)
             } else {
                 Dd4d76Content(
                     snapshot = snapshot,
-                    chart = drawChart(snapshot.priceHistory, snapshot.sma130History),
-                    lastUpdate = lastUpdate,
-                    refreshDiagnostics = refreshDiagnostics,
+                    chart = remember(snapshot) { drawChart(snapshot.priceHistory, snapshot.sma130History) },
+                    refreshDiagnostics = AutoRefreshScheduler.diagnostics(context),
                     size = LocalSize.current,
                 )
             }
@@ -184,7 +176,6 @@ private data class TargetHeadline(
 private fun Dd4d76Content(
     snapshot: Dd4d76WidgetSnapshot,
     chart: Bitmap?,
-    lastUpdate: String,
     refreshDiagnostics: RefreshDiagnostics,
     size: DpSize,
 ) {
@@ -222,7 +213,7 @@ private fun Dd4d76Content(
     ) {
         Column(modifier = GlanceModifier.fillMaxSize()) {
             Text(
-                "dd4d76c3ff2b · ${snapshot.officialDate} · ${if (snapshot.stale) "STALE" else "모의"}",
+                "dd4d76c3ff2b · ${snapshot.officialDate}${if (snapshot.stale) " · STALE" else ""}",
                 style = TextStyle(
                     color = ColorProvider(statusColor),
                     fontSize = (12f * factor).sp,
@@ -390,21 +381,31 @@ private fun Dd4d76Content(
 
 @SuppressLint("RestrictedApi")
 @Composable
-private fun ErrorContent(message: String, lastUpdate: String) {
+private fun ErrorContent(error: String?, attempt: Long) {
+    val prompt = refreshPrompt(error)
     Box(
-        modifier = GlanceModifier
-            .fillMaxSize()
+        modifier = GlanceModifier.fillMaxSize()
             .background(Color(0xFF1C1C1E))
             .clickable(actionRunCallback<RefreshSoftRunner17dCallback>()),
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("dd4d76 · 갱신 대기", style = TextStyle(color = ColorProvider(Color.White)))
-            Text(message.take(150), style = TextStyle(color = ColorProvider(Color(0xFFFF453A)), fontSize = 9.sp))
-            Text("Last attempt $lastUpdate", style = TextStyle(color = ColorProvider(Color(0xFF8E8E93)), fontSize = 9.sp))
-            Text("Tap to retry", style = TextStyle(color = ColorProvider(Color(0xFF8E8E93)), fontSize = 8.sp))
+            Text(prompt.title, style = TextStyle(color = ColorProvider(Color.White), fontSize = 15.sp))
+            Text(prompt.message, style = TextStyle(color = ColorProvider(
+                if (error != null) Color(0xFFFF7268) else Color.LightGray), fontSize = 11.sp))
+            if (attempt > 0) {
+                Text("최근 오류 ${shortTime(attempt)}", style = TextStyle(color = ColorProvider(Color.LightGray), fontSize = 10.sp))
+            }
+            Text(prompt.action, style = TextStyle(color = ColorProvider(Color(0xFF75BDFF)), fontSize = 12.sp))
         }
     }
+}
+
+internal data class RefreshPrompt(val title: String, val message: String, val action: String)
+
+internal fun refreshPrompt(error: String?) = when {
+    error != null -> RefreshPrompt("dd4d76 · 갱신 실패", error.take(150), "눌러서 다시 시도")
+    else -> RefreshPrompt("dd4d76 · 첫 갱신 대기", "네트워크 연결과 시세를 확인 중입니다", "눌러서 다시 시도")
 }
 
 private fun targetHeadline(prefix: String, target: Double): TargetHeadline {

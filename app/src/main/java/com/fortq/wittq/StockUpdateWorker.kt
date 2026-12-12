@@ -29,6 +29,10 @@ class StockUpdateWorker(
 
         try {
             val loaded = Dd4d76DataSource.load(context)
+            YahooBackoff.syncCompleted(context)
+            if (workKind != AutoRefreshScheduler.WORK_KIND_REPAIR) {
+                WorkManager.getInstance(context).cancelUniqueWork(REPAIR_WORK_NAME)
+            }
             AutoRefreshScheduler.recordCalcComplete(context)
             Dd4d76SnapshotStore.save(context, loaded)
             Dd4d76Notifier.process(context, loaded)
@@ -80,12 +84,14 @@ class StockUpdateWorker(
                 autoSuccessorScheduled = true
             }
 
-            if (e !is MissingWarmup) scheduleRepairRetry(context)
+            val repairing = workKind == AutoRefreshScheduler.WORK_KIND_REPAIR
+            if (!repairing) scheduleRepairRetry(context)
             AutoRefreshScheduler.recordWidgetUpdate(context)
             StockWidget().updateAll(context)
             AGTQWidget().updateAll(context)
             SnowWidget().updateAll(context)
-            Result.success()
+            // Retry this WorkSpec in place. KEEP alone would swallow a repair's own successor.
+            if (repairing) Result.retry() else Result.success()
         }
     }
 
@@ -104,34 +110,34 @@ class StockUpdateWorker(
         }
     }
 
-    private fun scheduleRepairRetry(context: Context) {
-        val request = OneTimeWorkRequestBuilder<StockUpdateWorker>()
-            .setInitialDelay(REPAIR_RETRY_MINUTES, TimeUnit.MINUTES)
-            .setConstraints(
-                Constraints.Builder()
-                    .setRequiredNetworkType(NetworkType.CONNECTED)
-                    .build(),
-            )
-            .setInputData(
-                workDataOf(
-                    AutoRefreshScheduler.KEY_WORK_KIND to AutoRefreshScheduler.WORK_KIND_REPAIR,
-                    AutoRefreshScheduler.KEY_TRIGGER_SOURCE to AutoRefreshScheduler.TRIGGER_REPAIR,
-                )
-            )
-            .build()
-
-        WorkManager.getInstance(context).enqueueUniqueWork(
-            REPAIR_WORK_NAME,
-            ExistingWorkPolicy.APPEND_OR_REPLACE,
-            request,
-        )
-        Log.d("WITTQ_WORKER", "Scheduled canonical repair retry in $REPAIR_RETRY_MINUTES min")
-    }
-
     companion object {
-        private const val REPAIR_WORK_NAME = "stock_canonical_repair_retry_v5"
-        private const val REPAIR_RETRY_MINUTES = 5L
+        internal const val REPAIR_WORK_NAME = "stock_canonical_repair_retry_v5"
         private val marketSyncMutex = Mutex()
+
+        internal fun scheduleRepairRetry(context: Context): Operation {
+            val delay = maxOf(YahooBackoff.baseDelay, YahooBackoff.remaining(context))
+            val request = OneTimeWorkRequestBuilder<StockUpdateWorker>()
+                .setInitialDelay(delay, TimeUnit.MILLISECONDS)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, YahooBackoff.baseDelay, TimeUnit.MILLISECONDS)
+                .setConstraints(
+                    Constraints.Builder()
+                        .setRequiredNetworkType(NetworkType.CONNECTED)
+                        .build(),
+                )
+                .setInputData(
+                    workDataOf(
+                        AutoRefreshScheduler.KEY_WORK_KIND to AutoRefreshScheduler.WORK_KIND_REPAIR,
+                        AutoRefreshScheduler.KEY_TRIGGER_SOURCE to AutoRefreshScheduler.TRIGGER_REPAIR,
+                    )
+                )
+                .build()
+
+            return WorkManager.getInstance(context).enqueueUniqueWork(
+                REPAIR_WORK_NAME,
+                ExistingWorkPolicy.KEEP,
+                request,
+            )
+        }
 
         fun enqueue(context: Context) {
             AutoRefreshScheduler.scheduleStock(context, append = false)

@@ -1,18 +1,13 @@
 package com.fortq.wittq
 
-import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 
 object MarketRefreshSchedule {
-    val newYorkZone: ZoneId = ZoneId.of("America/New_York")
-
-    private val marketOpen = LocalTime.of(9, 30)
-    private val marketClose = LocalTime.of(16, 0)
-    private val closeFinalize = LocalTime.of(16, 20)
-    private val closeRetry = LocalTime.of(16, 40)
+    val newYorkZone: ZoneId = UsSessions.zone
+    private val marketOpen = UsSessions.open
 
     fun nextSlot(
         now: ZonedDateTime = ZonedDateTime.now(newYorkZone),
@@ -22,7 +17,10 @@ object MarketRefreshSchedule {
         val date = ny.toLocalDate()
         val time = ny.toLocalTime()
 
-        if (!isWeekday(date)) return nextWeekdayOpen(date.plusDays(1))
+        if (!UsSessions.isSession(date)) return nextOpen(date.plusDays(1))
+        val marketClose = UsSessions.close(date)
+        val closeFinalize = marketClose.plusMinutes(20)
+        val closeRetry = marketClose.plusMinutes(40)
 
         if (time.isBefore(marketOpen)) {
             return ZonedDateTime.of(date, marketOpen, newYorkZone)
@@ -43,15 +41,12 @@ object MarketRefreshSchedule {
             return ZonedDateTime.of(date, closeRetry, newYorkZone)
         }
 
-        return nextWeekdayOpen(date.plusDays(1))
+        return nextOpen(date.plusDays(1))
     }
 
-    private fun nextWeekdayOpen(start: LocalDate): ZonedDateTime {
+    private fun nextOpen(start: LocalDate): ZonedDateTime {
         var date = start
-        while (!isWeekday(date)) date = date.plusDays(1)
+        while (!UsSessions.isSession(date)) date = date.plusDays(1)
         return ZonedDateTime.of(date, marketOpen, newYorkZone)
     }
-
-    private fun isWeekday(date: LocalDate): Boolean =
-        date.dayOfWeek != DayOfWeek.SATURDAY && date.dayOfWeek != DayOfWeek.SUNDAY
 }
