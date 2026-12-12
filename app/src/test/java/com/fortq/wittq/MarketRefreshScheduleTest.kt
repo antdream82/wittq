@@ -11,9 +11,9 @@ class MarketRefreshScheduleTest {
         ZonedDateTime.parse(text).withZoneSameInstant(zone)
 
     @Test
-    fun preOpenSchedulesOpeningSlot() {
+    fun preOpenSchedulesQuarterHour() {
         assertEquals(
-            "2026-09-22T09:30-04:00[America/New_York]",
+            "2026-09-22T09:15-04:00[America/New_York]",
             MarketRefreshSchedule.nextSlot(ny("2026-09-22T09:00:00-04:00")).toString(),
         )
     }
@@ -31,20 +31,20 @@ class MarketRefreshScheduleTest {
     }
 
     @Test
-    fun postCloseUsesFinalizeAndConditionalRetryOnly() {
+    fun postClosePollingContinuesAfterFinalization() {
         assertEquals(
-            "2026-09-22T16:20-04:00[America/New_York]",
+            "2026-09-22T16:08-04:00[America/New_York]",
             MarketRefreshSchedule.nextSlot(ny("2026-09-22T16:07:00-04:00")).toString(),
         )
         assertEquals(
-            "2026-09-22T16:40-04:00[America/New_York]",
+            "2026-09-22T16:30-04:00[America/New_York]",
             MarketRefreshSchedule.nextSlot(
                 ny("2026-09-22T16:22:00-04:00"),
                 closeFinalized = false,
             ).toString(),
         )
         assertEquals(
-            "2026-09-23T09:30-04:00[America/New_York]",
+            "2026-09-22T16:30-04:00[America/New_York]",
             MarketRefreshSchedule.nextSlot(
                 ny("2026-09-22T16:22:00-04:00"),
                 closeFinalized = true,
@@ -63,7 +63,7 @@ class MarketRefreshScheduleTest {
             MarketRefreshSchedule.nextSlot(ny("2026-09-22T09:45:01-04:00")).toString(),
         )
         assertEquals(
-            "2026-09-22T16:40-04:00[America/New_York]",
+            "2026-09-22T16:30-04:00[America/New_York]",
             MarketRefreshSchedule.nextSlot(
                 ny("2026-09-22T16:20:00-04:00"),
                 closeFinalized = false,
@@ -72,17 +72,17 @@ class MarketRefreshScheduleTest {
     }
 
     @Test
-    fun afterRetryAndWeekendSleepUntilNextWeekdayOpen() {
+    fun afterHoursAndSundayOvernight() {
         assertEquals(
-            "2026-09-23T09:30-04:00[America/New_York]",
+            "2026-09-22T16:45-04:00[America/New_York]",
             MarketRefreshSchedule.nextSlot(ny("2026-09-22T16:41:00-04:00")).toString(),
         )
         assertEquals(
-            "2026-09-28T09:30-04:00[America/New_York]",
+            "2026-09-25T17:15-04:00[America/New_York]",
             MarketRefreshSchedule.nextSlot(ny("2026-09-25T17:00:00-04:00")).toString(),
         )
         assertEquals(
-            "2026-09-28T09:30-04:00[America/New_York]",
+            "2026-09-27T20:00-04:00[America/New_York]",
             MarketRefreshSchedule.nextSlot(ny("2026-09-26T12:00:00-04:00")).toString(),
         )
     }

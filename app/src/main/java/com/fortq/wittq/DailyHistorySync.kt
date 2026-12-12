@@ -51,9 +51,15 @@ internal data class DailyHistorySync(val bars: MarketData, val replace: Boolean)
             start: LocalDate,
             nowMillis: Long,
             processedSplits: Set<String>? = emptySet(),
+            // A resumed ETF can have a newly adjusted prior close before today's
+            // regular quote metadata changes. Still require same-day overlap proof.
+            resumedDay: LocalDate? = null,
             fetch: suspend (LocalDate) -> MarketData,
         ): DailyHistorySync {
-            val through = UsSessions.latestOfficial(nowMillis.inNewYork())
+            val expected = UsSessions.latestOfficial(nowMillis.inNewYork())
+            // VIX only enters daily history when finalized. The cut is an Official input.
+            val through = if (symbol == "^VIX" && nowMillis < UsSessions.cutoff(expected) + 900_000)
+                UsSessions.previous(expected) else expected
             val previous = stored?.dailyMap().orEmpty()
             val first = minOf(previous.keys.minOrNull() ?: start, start)
             val last = previous.keys.filter { it <= through }.maxOrNull()
@@ -67,15 +73,22 @@ internal data class DailyHistorySync(val bars: MarketData, val replace: Boolean)
             suspend fun download(begin: LocalDate): MarketData {
                 val response = fetch(begin)
                 val prices = response.dailyMap()
-                val days = UsSessions.sessions(begin, through).toList()
+                val end = if (symbol == "^VIX" && !vixFinal(response, through, nowMillis))
+                    UsSessions.previous(through) else through
+                val days = UsSessions.sessions(begin, end).toList()
                 for (day in days) require(day in prices) { "$symbol 거래일 누락 $day" }
-                validateClose(symbol, response, through, prices.getValue(through), nowMillis)
+                if (resumedDay == null || symbol == "^VIX") {
+                    validateClose(symbol, response, end, prices.getValue(end), nowMillis)
+                } else {
+                    require(resumedDay == UsSessions.next(end) && resumedDay == nowMillis.inNewYork().toLocalDate())
+                    require(response.regularMarketTimeMillis?.let { it in UsSessions.cutoff(end)..nowMillis } == true)
+                }
                 val quoteDate = requireNotNull(response.regularMarketTimeMillis).inNewYork().toLocalDate()
                 // A legacy intraday row may be present locally. Never use it as evidence
                 // of finality. Only write completed sessions from this fresh request.
                 return response.copy(
                     splitIds = response.splitIds.filterTo(sortedSetOf()) {
-                        LocalDate.parse(it.substringBefore('=')) in begin..quoteDate
+                        symbol != "^VIX" && it.effective() in begin..(resumedDay ?: minOf(through, quoteDate))
                     },
                     timestamps = days.map { it.atTime(UsSessions.open).atZone(UsSessions.zone).toInstant().toEpochMilli() },
                     history = days.map(prices::getValue),
@@ -114,6 +127,14 @@ internal data class DailyHistorySync(val bars: MarketData, val replace: Boolean)
             return DailyHistorySync(full.copy(splitIds = history), true)
         }
 
+        private fun vixFinal(data: MarketData, day: LocalDate, now: Long): Boolean {
+            val stamp = data.regularMarketTimeMillis ?: return false
+            if (stamp > now) return false
+            return stamp.inNewYork().toLocalDate() > day ||
+                (stamp >= UsSessions.cutoff(day) + 900_000 && data.marketState != "REGULAR" &&
+                    data.dailyMap()[day]?.let { abs(it - data.currentPrice) <= .0051 } == true)
+        }
+
         // Yahoo daily timestamps are session labels, often 09:30, not quote timestamps.
         // The latest session requires a matching regular-market print at/after close.
         // A previous session is historical once the next session has a live quote.
@@ -123,14 +144,15 @@ internal data class DailyHistorySync(val bars: MarketData, val replace: Boolean)
             val time = requireNotNull(data.regularMarketTimeMillis) { "$symbol 시세 시각 없음" }
             val quote = time.inNewYork()
             val date = quote.toLocalDate()
-            require(time <= nowMillis + 60_000 && data.currentPrice.isFinite() && data.currentPrice > 0) {
+            require(time <= nowMillis && data.currentPrice.isFinite() && data.currentPrice > 0) {
                 "$symbol 시세 오류"
             }
             val completed = date == through && data.marketState != "REGULAR" &&
-                quote.toLocalTime() >= UsSessions.close(through) &&
+                (if (symbol == "^VIX") vixFinal(data, through, nowMillis)
+                else time in UsSessions.cutoff(through)..UsSessions.cutoff(through) + 59_999) &&
                 abs(data.currentPrice - close) <= .0051
-            val newer = date > through && date == nowMillis.inNewYork().toLocalDate() &&
-                UsSessions.isSession(date) && (quote.toLocalTime() >= UsSessions.open || symbol == "^VIX")
+            val newer = date > through && date <= nowMillis.inNewYork().toLocalDate() &&
+                (symbol == "^VIX" || (UsSessions.isSession(date) && quote.toLocalTime() >= UsSessions.open))
             require(completed || newer) { "$symbol 종가 미확정 $through" }
         }
     }

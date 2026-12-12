@@ -28,9 +28,16 @@ class StockUpdateWorker(
         var autoSuccessorScheduled = false
 
         try {
-            val loaded = Dd4d76DataSource.load(context)
+            val loaded = Dd4d76DataSource.load(context) { official ->
+                Dd4d76SnapshotStore.save(context, official)
+                Dd4d76Notifier.process(context, official)
+                StockWidget().updateAll(context)
+            }
             YahooBackoff.syncCompleted(context)
-            if (workKind != AutoRefreshScheduler.WORK_KIND_REPAIR) {
+            val cooldown = YahooBackoff.remaining(context) > 0
+            if (cooldown || loaded.finalPending) {
+                if (workKind != AutoRefreshScheduler.WORK_KIND_REPAIR) scheduleRepairRetry(context)
+            } else if (workKind != AutoRefreshScheduler.WORK_KIND_REPAIR) {
                 WorkManager.getInstance(context).cancelUniqueWork(REPAIR_WORK_NAME)
             }
             AutoRefreshScheduler.recordCalcComplete(context)
@@ -53,7 +60,7 @@ class StockUpdateWorker(
             StockWidget().updateAll(context)
             AGTQWidget().updateAll(context)
             SnowWidget().updateAll(context)
-            Result.success()
+            if ((cooldown || loaded.finalPending) && workKind == AutoRefreshScheduler.WORK_KIND_REPAIR) Result.retry() else Result.success()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -85,7 +92,14 @@ class StockUpdateWorker(
             }
 
             val repairing = workKind == AutoRefreshScheduler.WORK_KIND_REPAIR
-            if (!repairing) scheduleRepairRetry(context)
+            val now = java.time.ZonedDateTime.now(UsSessions.zone)
+            val atClose = workKind == AutoRefreshScheduler.WORK_KIND_AUTO &&
+                UsSessions.isSession(now.toLocalDate()) && now.toLocalTime().let {
+                    val close = UsSessions.close(now.toLocalDate())
+                    it >= close && it < close.plusMinutes(15)
+                }
+            // The automatic one-minute close slot already owns this retry.
+            if (!repairing && (!atClose || e is YahooThrottled)) scheduleRepairRetry(context)
             AutoRefreshScheduler.recordWidgetUpdate(context)
             StockWidget().updateAll(context)
             AGTQWidget().updateAll(context)

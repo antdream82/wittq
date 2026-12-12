@@ -1,13 +1,16 @@
 package com.fortq.wittq
 
-import java.time.LocalDate
-import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 
 object MarketRefreshSchedule {
     val newYorkZone: ZoneId = UsSessions.zone
-    private val marketOpen = UsSessions.open
+
+    fun quoteWindow(ny: ZonedDateTime): Boolean {
+        val d = ny.toLocalDate()
+        return UsSessions.isSession(if (ny.hour >= 20) d.plusDays(1) else d) ||
+            (ny.hour == 20 && ny.minute < 15 && UsSessions.isSession(d))
+    }
 
     fun nextSlot(
         now: ZonedDateTime = ZonedDateTime.now(newYorkZone),
@@ -15,38 +18,22 @@ object MarketRefreshSchedule {
     ): ZonedDateTime {
         val ny = now.withZoneSameInstant(newYorkZone)
         val date = ny.toLocalDate()
-        val time = ny.toLocalTime()
-
-        if (!UsSessions.isSession(date)) return nextOpen(date.plusDays(1))
-        val marketClose = UsSessions.close(date)
-        val closeFinalize = marketClose.plusMinutes(20)
-        val closeRetry = marketClose.plusMinutes(40)
-
-        if (time.isBefore(marketOpen)) {
-            return ZonedDateTime.of(date, marketOpen, newYorkZone)
+        // No accumulated drift. Include the evening preceding a trading session.
+        val slot = ny.withSecond(0).withNano(0).plusMinutes((15 - ny.minute % 15).toLong())
+        if (UsSessions.isSession(date)) {
+            val close = date.atTime(UsSessions.close(date)).atZone(newYorkZone)
+            if (!closeFinalized && ny >= close && ny < close.plusMinutes(15))
+                return ny.withSecond(0).withNano(0).plusMinutes(1)
+            if (ny.hour < 3) return ny.withMinute(0).withSecond(0).withNano(0).plusHours(1)
+            if (ny.hour < 20) return slot
+            if (UsSessions.isSession(date.plusDays(1)))
+                return ny.withMinute(0).withSecond(0).withNano(0).plusHours(1)
         }
-
-        if (time.isBefore(marketClose)) {
-            val minuteOfDay = time.hour * 60 + time.minute
-            val nextMinute = ((minuteOfDay / 15) + 1) * 15
-            val nextTime = LocalTime.of(nextMinute / 60, nextMinute % 60)
-            return ZonedDateTime.of(date, nextTime, newYorkZone)
+        val overnight = UsSessions.next(date).minusDays(1).atTime(20, 0).atZone(newYorkZone)
+        return when {
+            ny < overnight -> overnight
+            ny.hour >= 20 -> ny.withMinute(0).withSecond(0).withNano(0).plusHours(1)
+            else -> slot
         }
-
-        if (time.isBefore(closeFinalize)) {
-            return ZonedDateTime.of(date, closeFinalize, newYorkZone)
-        }
-
-        if (time.isBefore(closeRetry) && !closeFinalized) {
-            return ZonedDateTime.of(date, closeRetry, newYorkZone)
-        }
-
-        return nextOpen(date.plusDays(1))
-    }
-
-    private fun nextOpen(start: LocalDate): ZonedDateTime {
-        var date = start
-        while (!UsSessions.isSession(date)) date = date.plusDays(1)
-        return ZonedDateTime.of(date, marketOpen, newYorkZone)
     }
 }

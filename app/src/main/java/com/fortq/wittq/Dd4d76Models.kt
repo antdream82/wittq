@@ -176,6 +176,8 @@ data class Dd4d76AppSnapshot(
     val stale: Boolean,
     val statusMessage: String,
     val previousR4: Boolean,
+    val previewNotice: Boolean = true,
+    val finalPending: Boolean = false,
 )
 
 data class Overlay(

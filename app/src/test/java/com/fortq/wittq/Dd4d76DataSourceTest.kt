@@ -16,10 +16,24 @@ class Dd4d76DataSourceTest {
                      quoteTime: Long = time(today, 12)) =
         MarketData(current, base, days.indices.map { base + it * .01 }, days.map { time(it, 10) }, quoteTime)
 
-    private fun snapshot(price: Double = 65.0, vix: MarketData = data(20.0), now: Long = time(today, 12)) =
-        Dd4d76DataSource.calculate(data(50.0, price), data(100.0, 116.0), data(120.0, 136.0), vix, now)
+    private fun calculate(t: MarketData, q: MarketData, s: MarketData, v: MarketData, now: Long): Dd4d76AppSnapshot {
+        val rows = listOf(t, q, s, v)
+        val day = UsSessions.latestOfficial(now.inNewYork())
+        val book = SessionBook(rows, day)
+        val marks = mutableListOf<Mark>()
+        val official = book.advance(null, { Print(24.0, UsSessions.cutoff(it)) }) { value, initial ->
+            marks.addAll(initial)
+            marks.add(Mark(value.day, value.signal.equity))
+        }
+        return book.view(official, marks, rows.map {
+            Print(it.currentPrice.takeIf(Double::isFinite) ?: it.history.last(), it.regularMarketTimeMillis!!)
+        }, now)
+    }
 
-    @Test fun previewReplaysSeparatelyAndOnlyForCompleteCurrentQuotes() {
+    private fun snapshot(price: Double = 65.0, vix: MarketData = data(20.0), now: Long = time(today, 12)) =
+        calculate(data(50.0, price), data(100.0, 116.0), data(120.0, 136.0), vix, now)
+
+    @Test fun previewUsesLastAvailablePricesAndNeverChangesOfficial() {
         val one = snapshot()
         val two = snapshot(9.0, data(20.0, 80.0))
         assertEquals(previous, one.officialDate)
@@ -28,12 +42,12 @@ class Dd4d76DataSourceTest {
         assertEquals(one.official, two.official)
         assertEquals(one.trailingReturn1y, two.trailingReturn1y)
         assertEquals(one.priceHistory, two.priceHistory)
-        assertEquals(one.official, snapshot(Double.NaN).preview)
-        assertEquals(one.official, snapshot(vix = data(20.0, quoteTime = time(previous, 16))).preview)
+        assertEquals(today, snapshot(Double.NaN).previewDate)
+        assertTrue(snapshot(vix = data(20.0, quoteTime = time(previous, 16))).statusMessage.contains("LAST"))
         val closed = data(55.0, days = dates + today, quoteTime = time(today, 16))
-        val result = Dd4d76DataSource.calculate(closed, closed, closed, closed, time(today, 17))
+        val result = calculate(closed, closed, closed, closed, time(today, 17))
         assertEquals(today, result.officialDate)
-        assertEquals(result.preview, result.official)
+        assertEquals(UsSessions.next(today), result.previewDate)
     }
 
     @Test fun insufficientHistoryAndMissingSessionsFailClosed() {
@@ -42,7 +56,7 @@ class Dd4d76DataSourceTest {
         assertThrows(IllegalArgumentException::class.java) { snapshot(now = time(today, 17)) }
         val gap = data(20.0, days = dates - dates[800])
         assertThrows(IllegalArgumentException::class.java) {
-            Dd4d76DataSource.calculate(gap, gap, gap, gap, time(today, 12))
+            calculate(gap, gap, gap, gap, time(today, 12))
         }
     }
 

@@ -74,15 +74,16 @@ internal fun Dd4d76AppSnapshot.display(): Dd4d76WidgetSnapshot = with(official) 
         String.format(Locale.US, "적용 %.2f%% · 실노출 %.3f%%", account.applied * 100, exposure * 100),
         String.format(Locale.US, "RV20 %.2f%% · RV40 %.2f%% · 위험 %s", rv20 * 100, rv40 * 100,
             if (volRisk) "ON" else "OFF"),
-        tqqqClose, tqqqSma130, tqqqSma130Ratio, priceHistory, sma130History,
+        priceHistory.lastOrNull() ?: tqqqClose, sma130History.lastOrNull() ?: tqqqSma130,
+        tqqqSma130Ratio, priceHistory, sma130History,
         trailingReturn1y, trailingReturn6m, trailingReturn3m, statusMessage, stale, updatedAtMillis,
     )
 }
 
 object Dd4d76SnapshotStore {
     private const val PREFS = "SoftRunner17dSnapshot"
-    private const val LEGACY_SNAPSHOT = "snapshot_v4_$STRATEGY_ID"
-    internal const val KEY_SNAPSHOT = "snapshot_v5_$STRATEGY_ID"
+    private const val LEGACY_SNAPSHOT = "snapshot_v5_$STRATEGY_ID"
+    internal const val KEY_SNAPSHOT = "snapshot_v6_$STRATEGY_ID"
     private const val KEY_ERROR = "sync_error_$STRATEGY_ID"
     private const val KEY_ERROR_AT = "sync_error_at_$STRATEGY_ID"
     private val gson = Gson()
@@ -99,12 +100,12 @@ object Dd4d76SnapshotStore {
         val cached = gson.fromJson(raw, Dd4d76WidgetSnapshot::class.java)
         if (cached.strategy != STRATEGY_ID) return null
         val date = LocalDate.parse(cached.officialDate)
-        val today = now.toLocalDate()
         val stale = cached.stale || error != null || date != UsSessions.latestOfficial(now)
-        val live = UsSessions.isLive(now)
-        if (stale || cached.previewDate != null && (!live || cached.previewDate != today.toString())) {
+        if (stale || cached.previewDate != null && cached.previewDate != UsSessions.next(date).toString()) {
             cached.copy(stale = stale, previewDate = null, previewTarget = cached.officialTarget,
                 statusMessage = if (stale) "STALE $date" + (error?.let { " · $it" } ?: "") else "OFFICIAL $date")
+        } else if (now.toInstant().toEpochMilli() - cached.updatedAtMillis > 20 * 60_000) {
+            cached.copy(statusMessage = "LAST · " + cached.statusMessage.replace("ASOF", "LAST"))
         } else cached
     }.getOrNull()
 

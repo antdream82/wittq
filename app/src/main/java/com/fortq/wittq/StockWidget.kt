@@ -200,8 +200,8 @@ private fun Dd4d76Content(
         else -> blendColor(previewBaseColor, Color(0xFF69B88B), 0.62f)
     }
     val officialHeadline = targetHeadline("OFFICIAL 다음 목표", snapshot.officialTarget)
-    val previewHeadline = if (snapshot.previewDate != null) targetHeadline("PREVIEW", snapshot.previewTarget)
-        else TargetHeadline("PREVIEW", "—")
+    val previewHeadline = if (snapshot.previewDate != null) targetHeadline("PREVIEW ${snapshot.previewDate.takeLast(5)}", snapshot.previewTarget)
+        else TargetHeadline("PREVIEW", if ("SPLIT SYNC" in snapshot.statusMessage) "SPLIT SYNC" else "—")
     val statusColor = if (snapshot.stale) Color(0xFFFF453A) else Color(0xFFB0B0B5)
 
     Box(
@@ -331,6 +331,10 @@ private fun Dd4d76Content(
 
                 Text(
                     "Runner ${runnerStatusLabel(snapshot.runnerStatus)} · ${releaseStatusLabel(snapshot.releaseStatus)} · Contra ${onOff(snapshot.contrarianActive)} · Hard ${onOff(snapshot.hardRisk)} · ${compactReason(snapshot.reason)}",
+                    style = TextStyle(color = ColorProvider(statusColor), fontSize = (8.6f * footerFactor).sp),
+                )
+                if (snapshot.previewDate != null) Text(
+                    snapshot.statusMessage.substringAfterLast("\n").let { "$it ET" },
                     style = TextStyle(color = ColorProvider(statusColor), fontSize = (8.6f * footerFactor).sp),
                 )
                 val wake = if (refreshDiagnostics.lastTriggerSource == AutoRefreshScheduler.TRIGGER_EXACT_ALARM) {

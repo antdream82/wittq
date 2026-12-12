@@ -29,6 +29,7 @@ class HistoryTransactionTest {
         fun unchanged() {
             assertEquals(old.dailyMap(), store.read(symbol)!!.dailyMap())
             assertEquals(old.splitIds, store.processedSplits(symbol))
+            assertEquals(1L, store.unitVersion(symbol))
             assertTrue(store.isBootstrapComplete(symbol))
             assertFalse(db.inTransaction())
         }
@@ -53,6 +54,14 @@ class HistoryTransactionTest {
         assertThrows(RuntimeException::class.java) { replace(next) }
         unchanged()
         db.execSQL("DROP TRIGGER fail_event")
+        db.execSQL("""
+            CREATE TRIGGER fail_units BEFORE INSERT ON metadata
+            WHEN NEW.meta_key = 'units_TQQQ'
+            BEGIN SELECT RAISE(ABORT, 'stop before version commit'); END
+        """.trimIndent())
+        assertThrows(RuntimeException::class.java) { replace(next) }
+        unchanged()
+        db.execSQL("DROP TRIGGER fail_units")
         val duplicate = next.copy(timestamps = next.timestamps + next.timestamps.last(),
             history = next.history + 15.0)
         assertThrows(IllegalArgumentException::class.java) { store.upsert(symbol, duplicate, "overlap") }
@@ -60,6 +69,7 @@ class HistoryTransactionTest {
         replace(next)
         assertEquals(next.dailyMap(), store.read(symbol)!!.dailyMap())
         assertEquals(next.splitIds, store.processedSplits(symbol))
+        assertEquals(2L, store.unitVersion(symbol))
         assertNull(store.processedSplits("SPY"))
         store.clearSymbol(symbol)
         assertNull(store.processedSplits(symbol))

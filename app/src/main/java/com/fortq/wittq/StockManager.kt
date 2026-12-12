@@ -31,6 +31,7 @@ data class YahooMeta(
     val regularMarketPrice: Double,
     val previousClose: Double,
     val regularMarketTime: Long? = null,
+    val dataGranularity: String? = null,
     val marketState: String? = null,
 )
 
@@ -233,8 +234,11 @@ object StockApiEngine {
                     period1 = period1EpochSec,
                     period2 = period2EpochSec,
                     interval = interval,
+                    includePrePost = interval != "1d",
                 )
             }
+            val granularity = response.chart.result?.firstOrNull()?.meta?.dataGranularity
+            if (interval != "1d") require(granularity == interval) { "$symbol 분봉 단위 불일치" }
             val data = parseMarketData(response)
             if (data == null) {
                 setLastError(context, "Yahoo $symbol daily sync failed: no valid daily bars")
