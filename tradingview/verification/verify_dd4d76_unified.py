@@ -68,7 +68,28 @@ def audit():
     p, c, u = (path.read_text() for path in (PROD, COMP, UNIFIED))
     assert old.region(p) == old.region(c)
     # Reverse only the reviewed transport/diagnostic changes before comparing.
-    normalized = u.replace('bool light = input.bool(true,', 'bool light = input.bool(false,', 1)
+    # Restore the previous optional profile solely for source-level regression.
+    normalized = u.replace(
+        '// All plans use the same daily-VIX bootstrap and exact-cutover contract.',
+        '// Optional limited-history profile. Set identically on both indicators.', 1)
+    normalized = normalized.replace(
+        'int exactFrom = timestamp("UTC", 2026, 9, 21, 0, 0)\nconst int historyBars = 1350',
+        'bool light = input.bool(false, "Basic · daily VIX warmup before 2026-09-21 UTC")\n'
+        'int exactFrom = light ? timestamp("UTC", 2026, 9, 21, 0, 0) : 0\n'
+        'int historyBars = light ? 1350 : 1850', 1)
+    normalized = normalized.replace('calc_bars_count=75000)', 'calc_bars_count=light ? 75000 : 100000)', 1)
+    normalized = normalized.replace('bool live = not splitSync and barstate.islast and', 'bool live = not splitSync and (barstate.islast or (not light and not na(tStart) and not na(qStart) and not na(sStart))) and', 1)
+    # Visual metadata is computed alongside the existing replay, never used to
+    # mutate its account, dates, eligibility, official state or alerts.
+    for tag in ('VISUAL HISTORY FIELDS', 'VISUAL HISTORY LOCALS', 'VISUAL HISTORY SNAPSHOT'):
+        normalized, removed = re.subn(r'(?m)^ +// BEGIN ' + tag + r'\n.*?^ +// END ' + tag + r'\n', '', normalized, count=1, flags=re.S | re.M)
+        assert removed == 1
+    for line in ('        histBefore := saved.target\n', '        exactBefore := saved.target\n',
+                 'varip float chartPriorTarget = na\n',
+                 '        chartPriorTarget := resume ? official.target : readyFrame.exactBefore\n'):
+        assert line in normalized
+        normalized = normalized.replace(line, '', 1)
+    normalized = normalized.replace(', histDay, histOpen, histEnd, histLow, histHigh, histBefore, histTarget, histFill, exactBefore, take ? sma130 : na)', ')', 1)
     a = normalized.index('    int rawRows\n', normalized.index('type Frame\n'))
     z = normalized.index('\nf_rv(', a)
     normalized = normalized[:a] + normalized[z:]
@@ -82,7 +103,13 @@ def audit():
     normalized = normalized.replace('lookahead=barmerge.lookahead_off, calc_bars_count=historyBars + 10)\n    float ratio = f_split(etf)', 'lookahead=barmerge.lookahead_off, calc_bars_count=5)\n    float ratio = f_split(etf)', 1)
     assert old.region(normalized) == old.region(p)
     assert 'calc_bars_count=5)' not in u
-    assert 'bool light = input.bool(true,' in u
+    assert not re.search(r'\blight\b|Basic', u)
+    assert 'int exactFrom = timestamp("UTC", 2026, 9, 21, 0, 0)' in u
+    assert 'const int historyBars = 1350' in u
+    assert 'calc_bars_count=75000)' in u
+    assert 'bool live = not splitSync and barstate.islast and' in u
+    assert 'bool warm = d < exactFrom' in u
+    assert 'bool available = aligned and (warm or cut > 0)' in u
     assert 'overlay=true' in u and 'showTargetPane' not in u
     assert 'DIAG first gap' in u and 'DIAG current' in u
     assert old.region(u).startswith(old.ID)
@@ -99,15 +126,29 @@ def audit():
         expected.append(line)
     actual = calls(u, 'plot')
     extra = [
-        'plot(showSMA130 and not splitSync ? b.sma : na, "SMA130", color=color.blue, linewidth=2, force_overlay=true)',
+        'plot(showSMA130 and not splitSync ? chartSma : na, "SMA130", color=color.blue, linewidth=2, force_overlay=true)',
         'plot(b.mature ? b.retYear * 100 : na, "performance_1y_pct", display=display.data_window)',
         'plot(b.mature ? b.retQuarter * 100 : na, "performance_3m_pct", display=display.data_window)',
     ]
     assert sorted(actual) == sorted(expected + extra)
-    markers = [s.replace(' and markRow and weight > weight[1]', ' and publish and b.target > priorTarget')
-                .replace(' and markRow and weight < weight[1]', ' and publish and b.target < priorTarget')
-                .replace(' and markRow and ', ' and publish and ') for s in calls(c, 'plotshape')]
-    assert calls(u, 'plotshape') == markers
+    markers = calls(u, 'plotshape')
+    assert len(markers) == 6
+    assert [re.search(r'"([^"]+)"', line).group(1) for line in markers] == [
+        'Position increased', 'Position reduced', 'Contrarian enter', 'Contrarian exit', 'CT1 stop', 'R4 catch-up']
+    assert all('size=size.normal' in line and 'textcolor=color.white' in line for line in markers)
+    assert all('shape.labelup, location.belowbar' in line or 'shape.labeldown, location.abovebar' in line for line in markers)
+    assert 'const color buyColor = color.rgb(0, 105, 230)' in u
+    assert 'const color sellColor = color.rgb(151, 32, 177)' in u
+    assert 'showHistoricalMarkers = input.bool(true,' in u
+    assert 'markerMode = input.string("Target change",' in u
+    assert 'barstate.ishistory and hasFrame' in u
+    assert 'hd < exactFrom and (na(lastHistMarkDay) or hd > lastHistMarkDay)' in u
+    assert 'direction > 0 ? "BUY*" : "SELL*"' in u
+    assert 'Reconstructed historical trade (final daily VIX); not Official.' in u
+    assert u.count('label.new(') == 1 and 'max_labels_count=500' in u
+    assert 'bool markRow = showTransitionMarkers and publish' in u
+    assert 'f_markerSide(chartPriorTarget, b.target, b.fillQty, byFill)' in u
+    assert 'float chartSma = hasFrame and readyFrame.win.day < exactFrom ? readyFrame.chartSma : b.sma' in u
     assert calls(u, 'bgcolor') == calls(c, 'bgcolor')
     stripped = re.sub(r'//[^\n]*', '', u)
     count = len(re.findall(r'\b(plot\w*|alertcondition|fill|barcolor|bgcolor)\s*\(', stripped))
@@ -129,6 +170,9 @@ def audit():
         host_guard_cases=host_test(u), csv_schema_fields=len(old.COLUMNS),
         original_production_plot_expressions_preserved=True,
         reviewed_transport_changes_only=True,
+        fixed_daily_bootstrap_all_plans=True,
+        historical_reconstruction_display_only=True,
+        high_contrast_marker_labels=True,
         alert_logic_preserved_with_host_and_opt_in_gate=True,
         TradingView='NOT RUN',
     )

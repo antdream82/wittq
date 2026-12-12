@@ -1,11 +1,13 @@
 //@version=6
-indicator("TQQQ dd4d76 · TQQQ close", overlay=true, precision=12, dynamic_requests=true)
+indicator("TQQQ dd4d76 · TQQQ close", overlay=true, precision=12, dynamic_requests=true, max_labels_count=500)
 symQQQ = input.symbol("NASDAQ:QQQ", "QQQ symbol")
 symSPY = input.symbol("AMEX:SPY", "SPY symbol")
 symTQQQ = input.symbol("NASDAQ:TQQQ", "TQQQ symbol")
 symVIX = input.symbol("CBOE:VIX", "VIX symbol")
 debugParityMode = input.bool(false, "Debug / Parity mode")
-showTransitionMarkers = input.bool(true, "Show official transition markers")
+showTransitionMarkers = input.bool(true, "Show buy/sell and transition markers")
+showHistoricalMarkers = input.bool(true, "Show reconstructed historical trades")
+markerMode = input.string("Target change", "Buy/sell marker basis", options=["Target change", "Modeled next-close fill"])
 showSMA130 = input.bool(true, "Show SMA130 on chart")
 showContrarianBackground = input.bool(false, "Show contrarian active background")
 enableAlerts = input.bool(false, "Enable alerts (NASDAQ:TQQQ 15m only)")
@@ -347,11 +349,10 @@ f_step(Book p, int stamp, float px, float vx, float vx2, float fast, float slow,
 
 // Only the regular TQQQ daily context advances history. UTC day keys are
 // trading dates. All clocks (including early closes) use New York wall time.
-// Optional limited-history profile. Set identically on both indicators.
+// All plans use the same daily-VIX bootstrap and exact-cutover contract.
 // A fixed boundary avoids reclassifying an Official as warmup every day.
-bool light = input.bool(true, "Basic · daily VIX warmup before 2026-09-21 UTC")
-int exactFrom = light ? timestamp("UTC", 2026, 9, 21, 0, 0) : 0
-int historyBars = light ? 1350 : 1850
+int exactFrom = timestamp("UTC", 2026, 9, 21, 0, 0)
+const int historyBars = 1350
 const int DAY = 86400000
 const string NY = "America/New_York"
 f_key(int instant) =>
@@ -451,6 +452,18 @@ type Frame
     int spEnd
     float vx1
     float vx2
+    // BEGIN VISUAL HISTORY FIELDS
+    int histDay
+    int histOpen
+    int histEnd
+    float histLow
+    float histHigh
+    float histBefore
+    float histTarget
+    float histFill
+    float exactBefore
+    float chartSma
+    // END VISUAL HISTORY FIELDS
 
 f_rv(float r, float total, float squares, int n) =>
     float mean = (total + r) / n
@@ -489,7 +502,7 @@ f_daily() =>
     float cut = na
     int intrabars = 0
     if not warm
-        [ends, prints] = request.security_lower_tf(symVIX, "15", [time_close, close], calc_bars_count=light ? 75000 : 100000)
+        [ends, prints] = request.security_lower_tf(symVIX, "15", [time_close, close], calc_bars_count=75000)
         intrabars := array.size(ends)
         int at = array.indexof(ends, time_close)
         cut := at >= 0 and at == array.lastindexof(ends, time_close) ? array.get(prints, at) : na
@@ -568,12 +581,34 @@ f_daily() =>
     var array<float> equities = array.new_float()
     // Yesterday's final VIX is available only on a later equity session.
     // Replay those bootstrap rows one day late. Do not publish any of them.
+    // BEGIN VISUAL HISTORY LOCALS
+    int histDay = na
+    int histOpen = na
+    int histEnd = na
+    float histLow = na
+    float histHigh = na
+    float histBefore = na
+    float histTarget = na
+    float histFill = 0.0
+    float exactBefore = na
+    // END VISUAL HISTORY LOCALS
     if take and warm[1] and n >= 211
+        histBefore := saved.target
         saved := f_step(saved, d[1], tc[1], vx1, vx2[1], fast[1], slow[1], rsi[1], ma200[1], ma210[1], sma130[1], sc[1] / spyMA[1], rv20[1], rv40[1], slope[1])
+        // BEGIN VISUAL HISTORY SNAPSHOT
+        histDay := saved.day
+        histOpen := time[1]
+        histEnd := time_close[1]
+        histLow := low[1]
+        histHigh := high[1]
+        histTarget := saved.target
+        histFill := saved.fillQty
+        // END VISUAL HISTORY SNAPSHOT
         array.push(dates, d[1])
         array.push(equities, saved.equity)
     if take and not warm and n >= 210
         int cutoff = timestamp("UTC", year(d, "UTC") - 5, month(d, "UTC"), dayofmonth(d, "UTC"), 0, 0)
+        exactBefore := saved.target
         Book fresh = f_step(saved, d, tc, cut, vx2, fast, slow, rsi, ma200, ma210, sma130, sc / spyMA, rv20, rv40, slope)
         fresh.mature := n >= 1200 and (firstDay <= cutoff or (not na(firstPrev) and firstPrev < cutoff))
         array.push(dates, d)
@@ -585,7 +620,7 @@ f_daily() =>
     Book result = warm ? Book.new() : saved.copy()
     result.rows := n
     result.stale := not take and n > 0
-    Frame.new(result, w, cut, vx2, aligned and not warm, close[1], q[1], sp[1], unitsOk, rawRows, eligibleRows, alignedRows, rawFirst, firstDay, priorDay, firstGap, gapReason, why, intrabars, qDay, spDay, qEnd, spEnd, vx1, vx2)
+    Frame.new(result, w, cut, vx2, aligned and not warm, close[1], q[1], sp[1], unitsOk, rawRows, eligibleRows, alignedRows, rawFirst, firstDay, priorDay, firstGap, gapReason, why, intrabars, qDay, spDay, qEnd, spEnd, vx1, vx2, histDay, histOpen, histEnd, histLow, histHigh, histBefore, histTarget, histFill, exactBefore, take ? sma130 : na)
 
 f_reason(int code) =>
     switch code
@@ -671,6 +706,7 @@ varip Book official = Book.new()
 varip Window committed = Window.new()
 varip float decisionDenom = na
 varip float priorTarget = na
+varip float chartPriorTarget = na
 varip int nextKey = na
 f_changedBasis(float a, float b) =>
     a > 0 and b > 0 and math.abs(a / b - 1) > 0.005
@@ -692,6 +728,7 @@ if hasFrame and not dailyConflict and (na(official.day) or readyFrame.win.day > 
     bool conflict = boundary and readyFrame.decision > 0 and latePrice != readyFrame.decision
     if due and (exact or recovered) and crossed and not conflict
         priorTarget := official.target
+        chartPriorTarget := resume ? official.target : readyFrame.exactBefore
         Book frozen = rebuilt.copy()
         if resume
             float decision = boundary ? latePrice : readyFrame.decision
@@ -745,7 +782,7 @@ bool tMixed = f_mixed(symTQQQ, committed.t, pt, tStart, 8)
 bool qMixed = f_mixed(symQQQ, committed.q, pq, qStart, 8)
 bool sMixed = f_mixed(symSPY, committed.sp, ps, sStart, 4)
 bool splitSync = dailyConflict or tMixed or qMixed or sMixed
-bool live = not splitSync and (barstate.islast or (not light and not na(tStart) and not na(qStart) and not na(sStart))) and b.mature and not stale and pt > 0 and pq > 0 and ps > 0 and pv > 0 and committed.denom > 0
+bool live = not splitSync and barstate.islast and b.mature and not stale and pt > 0 and pq > 0 and ps > 0 and pv > 0 and committed.denom > 0
 Book candidate = live ? f_append(b, committed, targetDay, pt, pq, ps, pv, committed.denom) : b.copy()
 int localMinute = hour(statusClock, NY) * 60 + minute(statusClock, NY)
 bool vClosed = not barstate.islast or not f_session(today) or localMinute < 195 or (localMinute >= 565 and localMinute < 570) or statusClock >= f_end(today) + 900000
@@ -780,7 +817,8 @@ f_quoteLabel(float price, int start, bool blue) =>
 bool debugMode = debugParityMode
 bool csvMode = debugParityMode and alertHost
 bool visualOnly = not alertsAllowed
-plot(showSMA130 and not splitSync ? b.sma : na, "SMA130", color=color.blue, linewidth=2, force_overlay=true)
+float chartSma = hasFrame and readyFrame.win.day < exactFrom ? readyFrame.chartSma : b.sma
+plot(showSMA130 and not splitSync ? chartSma : na, "SMA130", color=color.blue, linewidth=2, force_overlay=true)
 plot((b.mature or (csvMode and canonicalRow)) ? b.base : na, "D-base target exposure", color=color.blue, linewidth=2, display=display.data_window)
 plot((b.mature or (csvMode and canonicalRow)) ? b.target : na, "Official confirmed target", color=color.orange, linewidth=3, display=display.data_window)
 plot(live ? candidate.target : na, "Live provisional target", color=color.aqua, linewidth=3, display=display.data_window)
@@ -788,12 +826,41 @@ plot((b.mature or (csvMode and canonicalRow)) ? b.applied * 100 : na, "Applied %
 plot((b.mature or (csvMode and canonicalRow)) ? b.exposure * 100 : na, "Marked exposure %", color=color.teal, display=display.data_window)
 plot(b.mature ? b.retYear * 100 : na, "performance_1y_pct", display=display.data_window)
 plot(b.mature ? b.retQuarter * 100 : na, "performance_3m_pct", display=display.data_window)
-plotshape(showTransitionMarkers and publish and b.target > priorTarget, "Position increased", shape.circle, location.belowbar, color.lime, size=size.tiny, force_overlay=true)
-plotshape(showTransitionMarkers and publish and b.target < priorTarget, "Position reduced", shape.circle, location.abovebar, color.red, size=size.tiny, force_overlay=true)
-plotshape(showTransitionMarkers and publish and b.reason == 100, "Contrarian enter", shape.triangleup, location.belowbar, color.green, size=size.tiny, force_overlay=true)
-plotshape(showTransitionMarkers and publish and b.exitCode > 0, "Contrarian exit", shape.triangledown, location.abovebar, color.red, size=size.tiny, force_overlay=true)
-plotshape(showTransitionMarkers and publish and b.stopped, "CT1 stop", shape.xcross, location.abovebar, color.orange, size=size.small, force_overlay=true)
-plotshape(showTransitionMarkers and publish and b.pending == 2, "R4 catch-up", shape.diamond, location.belowbar, color.aqua, size=size.tiny, force_overlay=true)
+// Warmup labels are retrospective, not Official signals. They use the same
+// reconstructed state and are drawn on their own date after VIX finalizes.
+f_markerSide(float before, float target, float filledQty, bool byFill) =>
+    byFill ? (filledQty > 0 ? 1 : filledQty < 0 ? -1 : 0) : (target > before ? 1 : target < before ? -1 : 0)
+
+bool byFill = markerMode == "Modeled next-close fill"
+const color buyColor = color.rgb(0, 105, 230)
+const color sellColor = color.rgb(151, 32, 177)
+var int lastHistMarkDay = na
+if showTransitionMarkers and showHistoricalMarkers and barstate.ishistory and hasFrame
+    int hd = readyFrame.histDay
+    if not na(hd) and hd < exactFrom and (na(lastHistMarkDay) or hd > lastHistMarkDay)
+        lastHistMarkDay := hd
+        int direction = f_markerSide(readyFrame.histBefore, readyFrame.histTarget, readyFrame.histFill, byFill)
+        if direction != 0 and readyFrame.histLow > 0 and readyFrame.histHigh > 0
+            int x = timeframe.isdaily ? readyFrame.histOpen : readyFrame.histEnd - 60000
+            float y = direction > 0 ? readyFrame.histLow * 0.97 : readyFrame.histHigh * 1.03
+            string detail = byFill ? "Modeled next-close fill: " + str.tostring(readyFrame.histFill, "#.####") + " shares" : "Target: " + f_pct(readyFrame.histBefore) + " → " + f_pct(readyFrame.histTarget)
+            label.new(x, y, direction > 0 ? "BUY*" : "SELL*", xloc=xloc.bar_time, yloc=yloc.price, color=direction > 0 ? buyColor : sellColor, style=direction > 0 ? label.style_label_up : label.style_label_down, textcolor=color.white, size=size.small, tooltip="Reconstructed historical trade (final daily VIX); not Official. " + f_date(hd) + " · " + detail)
+
+// Exact-cutover rows use the existing canonical Official lane. The first
+// exact row compares with the bootstrap target, not a fabricated zero.
+int side = f_markerSide(chartPriorTarget, b.target, b.fillQty, byFill)
+bool markRow = showTransitionMarkers and publish
+// Use mutually exclusive event labels so they cannot obscure BUY/SELL.
+bool ctEntryMark = markRow and not byFill and b.reason == 100 and side >= 0
+bool ctStopMark = markRow and not byFill and b.stopped and side <= 0
+bool ctExitMark = markRow and not byFill and b.exitCode > 0 and not b.stopped and side <= 0
+bool catchMark = markRow and (byFill ? b.catchFill and side > 0 : b.pending == 2 and side == 0) and not ctEntryMark and not ctStopMark and not ctExitMark
+plotshape(markRow and side > 0 and not ctEntryMark and not catchMark, "Position increased", shape.labelup, location.belowbar, color=buyColor, text="BUY", textcolor=color.white, size=size.normal, force_overlay=true)
+plotshape(markRow and side < 0 and not ctExitMark and not ctStopMark, "Position reduced", shape.labeldown, location.abovebar, color=sellColor, text="SELL", textcolor=color.white, size=size.normal, force_overlay=true)
+plotshape(ctEntryMark, "Contrarian enter", shape.labelup, location.belowbar, color=buyColor, text="CT BUY", textcolor=color.white, size=size.normal, force_overlay=true)
+plotshape(ctExitMark, "Contrarian exit", shape.labeldown, location.abovebar, color=sellColor, text="CT EXIT", textcolor=color.white, size=size.normal, force_overlay=true)
+plotshape(ctStopMark, "CT1 stop", shape.labeldown, location.abovebar, color=color.rgb(185, 64, 0), text="CT STOP", textcolor=color.white, size=size.normal, force_overlay=true)
+plotshape(catchMark, "R4 catch-up", shape.labelup, location.belowbar, color=color.rgb(0, 113, 120), text="R4 ADD", textcolor=color.white, size=size.normal, force_overlay=true)
 bgcolor(showContrarianBackground and b.active ? color.new(color.orange, 88) : na, title="Contrarian active", force_overlay=true)
 
 // Separate channels within one alert() stream. Intrabar identity is not
@@ -925,7 +992,7 @@ if barstate.islast
     string hostInfo = timeframe.isdaily ? "1D · 장외 틱 제한" : syminfo.session + (barstate.isrealtime ? "" : " · LAST")
     hostInfo += alertHost ? (enableAlerts ? " · ALERT ON" : " · ALERT OFF") : " · VISUAL ONLY"
     f_row(panel, 24, "호스트 / ETF", hostInfo + (skew ? " · 시각 불일치" : ""), skew or timeframe.isdaily ? warn : slate, fontSize)
-    f_row(panel, 25, "초기화", light ? "일봉 사용 · 2026-09-21부터 마감 분봉" : "마감 분봉", light ? warn : slate, fontSize)
+    f_row(panel, 25, "초기화 / 마커", "일봉 초기화 → 2026-09-21 마감 분봉" + (showHistoricalMarkers ? " · *재구성" : ""), slate, fontSize)
     f_row(panel, 26, "판단 ET / R4 분모", ready ? str.format_time(committed.ends, "HH:mm", NY) + " / " + str.tostring(decisionDenom, "#.##") : "—", slate, fontSize)
     if hasFrame and (debugMode or not ready or stale or splitSync)
         f_row(panel, 27, "DIAG raw / aligned", str.tostring(readyFrame.rawRows) + " / " + str.tostring(readyFrame.alignedRows), warn, fontSize)
