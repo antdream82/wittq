@@ -66,7 +66,7 @@ class SoftRunner17dHistoryStore private constructor(context: Context) :
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion < 2) OfficialLedger.create(db)
+        if (oldVersion < 3) OfficialLedger.create(db)
     }
 
     private fun canonicalBars(data: MarketData): List<CanonicalBar> =
@@ -318,7 +318,7 @@ class SoftRunner17dHistoryStore private constructor(context: Context) :
 
     companion object {
         private const val DB_NAME = "soft_runner_17d_history.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
         private const val TABLE_BARS = "daily_bars"
         private const val TABLE_META = "metadata"
 

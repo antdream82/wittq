@@ -1,3 +1,12 @@
+# Active TQQQ strategy · 5ad83a
+
+**Use [tqqq_5ad83a.pine](tqqq_5ad83a.pine)** with the Android 5ad83a profile.
+See [5AD83A.md](../5AD83A.md) for exact parameters, migration, limitations and verification.
+The dd4d76 scripts below are historical rollback references, not the active strategy.
+Alerts are disabled by default. Use the existing canonical 15-minute TQQQ alert host and recreate alerts explicitly when switching scripts.
+
+---
+
 # dd4d76 · TradingView Pine v6
 
 **최신 권장본: [통합 인디케이터](tqqq_dd4d76.pine)** ([설정·검증 안내](DD4D76_UNIFIED.md)). 기존 Production/Companion을 동시에 사용할 필요가 없다. 기존 두 파일은 호환·롤백용으로 보존한다.

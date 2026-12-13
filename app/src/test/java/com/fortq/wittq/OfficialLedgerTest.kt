@@ -46,7 +46,7 @@ class OfficialLedgerTest {
         val store = SoftRunner17dHistoryStore.get(RuntimeEnvironment.getApplication())
         val db = store.writableDatabase
         var ledger = OfficialLedger(db)
-        db.execSQL("CREATE TRIGGER fail_mark BEFORE INSERT ON marks_v1 BEGIN SELECT RAISE(ABORT,'stop'); END")
+        db.execSQL("CREATE TRIGGER fail_mark BEFORE INSERT ON marks_5ad83a_v1 BEGIN SELECT RAISE(ABORT,'stop'); END")
         assertThrows(RuntimeException::class.java) { book(d).advance(null, ::cut, ledger::append) }
         assertNull(ledger.last())
         assertTrue(ledger.marks().isEmpty())
@@ -82,7 +82,7 @@ class OfficialLedgerTest {
         assertTrue(book(third, 45.9).advance(first, ::cut) { _, _ -> }.signal.r4)
         assertEquals(later, ledger.last())
         assertEquals(302, store.readableDatabase.rawQuery(
-            "SELECT COUNT(*) FROM marks_v1", null).use { c -> c.moveToFirst(); c.getInt(0) })
+            "SELECT COUNT(*) FROM marks_5ad83a_v1", null).use { c -> c.moveToFirst(); c.getInt(0) })
     }
 
     @Test fun splitChangesWorkingUnitsOnlyAndOnlyOnce() {
@@ -106,8 +106,34 @@ class OfficialLedgerTest {
         SQLiteDatabase.create(null).use { db ->
             db.execSQL("CREATE TABLE daily_bars(close REAL)")
             db.execSQL("INSERT INTO daily_bars VALUES (45.9)")
-            SoftRunner17dHistoryStore.get(RuntimeEnvironment.getApplication()).onUpgrade(db, 1, 2)
+            SoftRunner17dHistoryStore.get(RuntimeEnvironment.getApplication()).onUpgrade(db, 1, 3)
             assertNull(OfficialLedger(db).last())
+            db.rawQuery("SELECT close FROM daily_bars", null).use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals(45.9, c.getDouble(0), 0.0)
+            }
+        }
+    }
+
+    @Test fun strategyMigrationPreservesDd4d76LedgerAndStartsFresh() {
+        SQLiteDatabase.create(null).use { db ->
+            db.execSQL("CREATE TABLE daily_bars(close REAL)")
+            db.execSQL("INSERT INTO daily_bars VALUES (45.9)")
+            db.execSQL("CREATE TABLE official_v1(day TEXT PRIMARY KEY NOT NULL, record TEXT NOT NULL)")
+            db.execSQL("CREATE TABLE marks_v1(day TEXT PRIMARY KEY NOT NULL, equity REAL NOT NULL)")
+            db.execSQL("INSERT INTO official_v1 VALUES ('2026-11-27', 'old-strategy-record')")
+            db.execSQL("INSERT INTO marks_v1 VALUES ('2026-11-27', 123456)")
+            SoftRunner17dHistoryStore.get(RuntimeEnvironment.getApplication()).onUpgrade(db, 2, 3)
+            assertNull(OfficialLedger(db).last())
+            assertTrue(OfficialLedger(db).marks().isEmpty())
+            db.rawQuery("SELECT record FROM official_v1", null).use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals("old-strategy-record", c.getString(0))
+            }
+            db.rawQuery("SELECT equity FROM marks_v1", null).use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals(123456.0, c.getDouble(0), 0.0)
+            }
             db.rawQuery("SELECT close FROM daily_bars", null).use { c ->
                 assertTrue(c.moveToFirst())
                 assertEquals(45.9, c.getDouble(0), 0.0)

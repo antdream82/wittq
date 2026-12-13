@@ -23,7 +23,7 @@ class QuoteCycleTest {
         // native test connection directly, including rows from other test classes.
         val store = SoftRunner17dHistoryStore.get(context)
         val db = store.writableDatabase
-        for (table in listOf("official_v1", "marks_v1", "daily_bars", "metadata")) {
+        for (table in listOf("official_5ad83a_v1", "marks_5ad83a_v1", "daily_bars", "metadata")) {
             db.delete(table, null, null)
         }
         store.close()

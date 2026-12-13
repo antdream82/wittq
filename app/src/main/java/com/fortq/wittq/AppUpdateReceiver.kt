@@ -8,7 +8,7 @@ import android.util.Log
 class AppUpdateReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
-            Log.d("WITTQ_UPDATE", "Package replaced; scheduling immediate dd4d76 refresh")
+            Log.d("WITTQ_UPDATE", "Package replaced; scheduling immediate 5ad83a refresh")
             AutoRefreshScheduler.refreshStockNow(context.applicationContext)
         }
     }

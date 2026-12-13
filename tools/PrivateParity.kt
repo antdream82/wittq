@@ -19,7 +19,7 @@ internal data class Warmup(val history: List<Dd4d76Bar>, val gain: Double, val l
         private const val HASH = "37bba756ddb5ae5537792d87e7e6e0d3cadf04527ac9059e18ba7950b981523d"
 
         fun parse(bytes: ByteArray): Warmup {
-            require(bytes.sha256() == HASH) { "dd4d76 초기 자료 버전 또는 해시 오류" }
+            require(bytes.sha256() == HASH) { "5ad83a 초기 자료 버전 또는 해시 오류" }
             val lines = bytes.decodeToString().trimEnd().lines()
             val (_, gain, loss) = lines.first().split(',')
             val bars = lines.drop(1).map { line ->
@@ -65,11 +65,11 @@ fun main(args: Array<String>) {
     val sessions = UsSessions.sessions(actualStart, bars.last().date).toList()
     check(sessions == bars.drop(start).map { it.date }) { "Actual calendar mismatch" }
     println("PASS actual calendar sessions=${sessions.size}")
-    val seed = Warmup.parse(File(args[1]).readBytes())
-    for (mode in listOf("long", "actual", "research-seed")) {
+    val seed = args.getOrNull(1)?.let { Warmup.parse(File(it).readBytes()) }
+    for (mode in listOf("long", "actual") + if (seed != null) listOf("research-seed") else emptyList()) {
         val context = if (mode == "long") "long" else "actual"
         val signals = when (mode) {
-            "research-seed" -> seed.replay(bars.drop(start))
+            "research-seed" -> requireNotNull(seed).replay(bars.drop(start))
             "actual" -> Dd4d76Replay.replay(bars, start)
             else -> Dd4d76Replay.replay(bars, 0)
         }.signals
@@ -98,7 +98,7 @@ fun main(args: Array<String>) {
             val a = s.account
             val close = s.tqqqClose
             val target = s.finalTarget / 100
-            val raw = if (s.shadowActive) 1.0 else s.baseTarget / 100
+            val raw = if (s.shadowActive) .975 else s.baseTarget / 100
             val blocked = s.pending != null && signals.getOrNull(i + 1)?.account?.deferred == true
             val decision = when {
                 s.pending == null || i == signals.lastIndex -> ""
@@ -131,7 +131,7 @@ fun main(args: Array<String>) {
         val last = signals.last()
         val years = ChronoUnit.DAYS.between(signals.first().date, last.date) / 365.25
         val cagr = (last.equity / 100000).pow(1 / years) - 1
-        check(last.pending?.target == .15 && last.account.applied == .925)
+        check(last.pending?.target == .15 && last.account.applied == .875)
         println("PASS $mode rows=${signals.size} fills=$n maxEquityError=$maxEquityError " +
             "CAGR=$cagr MDD=$mdd exposure=${last.exposure} final=${last.equity}")
     }

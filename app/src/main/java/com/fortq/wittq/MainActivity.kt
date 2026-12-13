@@ -270,7 +270,7 @@ fun PriceInputScreen() {
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        Text("TQQQ · dd4d76c3ff2b", fontWeight = FontWeight.Bold)
+        Text("TQQQ · 5ad83a6ebc19", fontWeight = FontWeight.Bold)
         Text("과열 SMA210 · 역추세 SMA130 · 쿨다운 14일 · 다음 거래일 종가 기준")
         Text("최초 5년 일봉 · 이후 저장 이력 누적")
         val revision by Dd4d76SnapshotStore.revision.collectAsState()

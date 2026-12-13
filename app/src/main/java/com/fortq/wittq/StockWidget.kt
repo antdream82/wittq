@@ -213,7 +213,7 @@ private fun Dd4d76Content(
     ) {
         Column(modifier = GlanceModifier.fillMaxSize()) {
             Text(
-                "dd4d76c3ff2b · ${snapshot.officialDate}${if (snapshot.stale) " · STALE" else ""}",
+                "5ad83a6ebc19 · ${snapshot.officialDate}${if (snapshot.stale) " · STALE" else ""}",
                 style = TextStyle(
                     color = ColorProvider(statusColor),
                     fontSize = (12f * factor).sp,
@@ -374,7 +374,7 @@ private fun Dd4d76Content(
         ) {
             Image(
                 provider = ImageProvider(R.drawable.ic_refresh),
-                contentDescription = "Refresh dd4d76",
+                contentDescription = "Refresh 5ad83a",
                 modifier = GlanceModifier
                     .size((12 * factor).dp)
                     .clickable(actionRunCallback<RefreshSoftRunner17dCallback>()),
@@ -408,8 +408,8 @@ private fun ErrorContent(error: String?, attempt: Long) {
 internal data class RefreshPrompt(val title: String, val message: String, val action: String)
 
 internal fun refreshPrompt(error: String?) = when {
-    error != null -> RefreshPrompt("dd4d76 · 갱신 실패", error.take(150), "눌러서 다시 시도")
-    else -> RefreshPrompt("dd4d76 · 첫 갱신 대기", "네트워크 연결과 시세를 확인 중입니다", "눌러서 다시 시도")
+    error != null -> RefreshPrompt("5ad83a · 갱신 실패", error.take(150), "눌러서 다시 시도")
+    else -> RefreshPrompt("5ad83a · 첫 갱신 대기", "네트워크 연결과 시세를 확인 중입니다", "눌러서 다시 시도")
 }
 
 private fun targetHeadline(prefix: String, target: Double): TargetHeadline {

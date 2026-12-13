@@ -11,4 +11,4 @@ java -XX:ActiveProcessorCount=2 -Xmx1g -cp "$lib/*" org.jetbrains.kotlin.cli.jvm
     -no-stdlib -no-reflect -classpath "$classes:$lib/kotlin-stdlib-2.2.0.jar" \
     -Xfriend-paths="$classes" -d "$tmp/check.jar" tools/PrivateParity.kt
 java -XX:ActiveProcessorCount=2 -Xmx768m -cp "$tmp/check.jar:$classes:$lib/*" \
-    com.fortq.wittq.PrivateParityKt "${1:?private handoff directory}" "${2:?licensed seed path}"
+    com.fortq.wittq.PrivateParityKt "${1:?private handoff directory}" "${@:2}"

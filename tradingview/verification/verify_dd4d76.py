@@ -115,14 +115,14 @@ def compare_fields(actual,ref):
             i=np.where(~ok)[0][0]
             raise AssertionError((col,len(np.where(~ok)[0]),ref.index[i],a.iloc[i],b.iloc[i]))
 
-def verify(df,mode):
+def verify(df,mode,contrarian_exposure=100):
     ref=read(mode+'_daily_reference').set_index('date')
     fills=read(mode+'_fill_reference').set_index('fill_date')
     d=df
     blocked=d.blocked.shift(-1,fill_value=False)
     pending=d.pending.copy()
     pending.iloc[-1]=0  # no next fill present at cutoff
-    raw=d.base.where(~d.rawActive,100)/100
+    raw=d.base.where(~d.rawActive,contrarian_exposure)/100
     table=pd.DataFrame(dict(close=d.price,equity=d.equity,cash=d.cash,quantity=d.qty,
         average_entry=d.avg,drawdown=1-d.equity/d.highWater,actual_exposure=d.exposure,
         raw_target=raw,adjusted_target=d.target/100,applied_target=d.applied,

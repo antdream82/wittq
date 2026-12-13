@@ -6,7 +6,7 @@ import kotlin.math.max
 
 /** Frozen D-base, followed by the R4 execution gate and CT1 policy A overlay. */
 object Dd4d76Engine {
-    private const val THR_VOL = 5.6 / 100 // Preserve Python percent-to-fraction rounding
+    private const val THR_VOL = 5.3 / 100 // Preserve Python percent-to-fraction rounding
     private const val SPY_RISK_RATIO = .997
     private const val LOW_EXPOSURE = 66.67
     private const val ENTRY100_DISP = 101.0
@@ -15,19 +15,19 @@ object Dd4d76Engine {
     private const val SPECIAL_VOL_MAX = 0.06
     private const val TRIM_MID1_DISP = 110.5
     private const val TRIM_MID2_DISP = 140.0
-    private const val TRIM5_ARM_DISP = 146.5
+    private const val TRIM5_ARM_DISP = 145.0
     private const val EXIT_DISP = 156.5
-    private const val TRIM_MID1_EXPOSURE = 92.5
+    private const val TRIM_MID1_EXPOSURE = 87.5
     private const val TRIM_MID2_EXPOSURE = 2.5
     private const val DISP_TRAIL_GIVEBACK = 5.0
     private const val FINAL_TRAIL_EXPOSURE = 2.5
     private const val PROFIT_TRIM_RATIO = 1.18
     private const val PROFIT_TRIM_EXPOSURE = 77.5
     private const val VIX_LOCK_TRIGGER = 46.0
-    private const val VIX_UNLOCK_LEVEL = 25.0
+    private const val VIX_UNLOCK_LEVEL = 25.5
     private const val VIX_UNLOCK_DAYS = 3
     private const val COOLDOWN_DAYS = 14L
-    private const val COOLDOWN_RSI = 41.0
+    private const val COOLDOWN_RSI = 36.0
 
     private const val D_STOP_RATIO = .965
     private const val D_RUNNER_EXPOSURE = 15.0
@@ -37,7 +37,7 @@ object Dd4d76Engine {
     private const val D_RELEASE_CONFIRMATION = 4
     private const val D_RISK_CLEAR_ROWS = 5
     private const val D_PENDING_EXPIRY = 60
-    private const val D_RELEASE_SMA200_DISP = 102.5
+    private const val D_RELEASE_SMA200_DISP = 100.0
 
     private const val EPS = 1e-12
 
@@ -101,7 +101,6 @@ object Dd4d76Engine {
         val deepArmedPre = s.deepArmed
         val deepHitPre = s.deepHit
 
-        var overheatResidual = false
         var shadowTarget = 0.0
         if (!hardRisk && canEnter) {
             val entry100 = disp >= ENTRY100_DISP && qqqBull
@@ -142,12 +141,11 @@ object Dd4d76Engine {
                     profitHit -> PROFIT_TRIM_EXPOSURE
                     else -> 100.0
                 }
-                overheatResidual = shadowTarget < D_RUNNER_EXPOSURE
             }
         }
 
-        // Runner dominates cooldown but cannot raise a smaller overheat residual.
-        val runnerTarget = if (overheatResidual) shadowTarget else D_RUNNER_EXPOSURE
+        // 5ad83a: Runner dominates cooldown and may lift an overheat residual (residual_to_R_allowed).
+        val runnerTarget = D_RUNNER_EXPOSURE
         val softAnchorPre = s.softAnchor
         val rawDrawdown = softAnchorPre != null && softAnchorPre > 0.0 &&
             tClose <= softAnchorPre * D_STOP_RATIO
@@ -337,13 +335,13 @@ object Dd4d76Engine {
         val wasActive = s.overlay.active
         val next = s.overlay.advance(latch, common, cheap, eligible)
         val shadow = s.shadow.advance(latch, common, cheap, common && cheap)
-        val stopped = s.entryMark?.let { (next.active || wasActive) && tClose / it <= 1 - .20 } == true
+        val stopped = s.entryMark?.let { (next.active || wasActive) && tClose / it <= 1 - .10 } == true
         if (stopped) {
             s.retryLocked = true
             s.resetReady = false
         }
         val branch = if (stopped) Overlay(latched = latch) else next
-        val finalTarget = if (branch.active) 100.0 else baseTarget
+        val finalTarget = if (branch.active) max(baseTarget, 97.5) else baseTarget
         s.ownerIntent = branch.active && finalTarget > baseTarget
         s.pending = account.schedule(s.previousFinalTarget / 100, finalTarget / 100, s.r4, r4)
         s.r4 = r4
