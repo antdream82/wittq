@@ -19,15 +19,15 @@ class Dd4d76EngineTest {
     @Test fun populationVolatilityAndHardBoundaries() {
         val rv = SoftRunner17dIndicators.rollingReturnVolatility(listOf(10.0, 11.0, 9.9), 2)
         assertEquals(.10, rv.last()!!, 1e-15)
-        assertFalse(step(input(0).copy(tqqqVol20 = 5.6 / 100, tqqqVol40 = .055)).volRisk)
-        assertTrue(step(input(1).copy(tqqqVol20 = Math.nextUp(5.6 / 100))).volRisk)
+        assertFalse(step(input(0).copy(tqqqVol20 = 5.3 / 100, tqqqVol40 = .055)).volRisk)
+        assertTrue(step(input(1).copy(tqqqVol20 = Math.nextUp(5.3 / 100))).volRisk)
         assertTrue(step(input(2).copy(tqqqVol40 = .055001)).volRisk)
         assertTrue(step(input(3).copy(bar = input(3).bar.copy(spyClose = 99.7))).spyRisk)
         assertTrue(step(input(4, vix = 46.0)).hardVixZero)
-        assertTrue(step(input(5, vix = 25.0)).hardVixZero)
-        assertTrue(step(input(6, vix = 25.1)).hardVixZero)
-        for (day in 7..8) assertTrue(step(input(day, vix = 25.0)).hardVixZero)
-        assertFalse(step(input(9, vix = 25.0)).hardVixZero)
+        assertTrue(step(input(5, vix = 25.5)).hardVixZero)
+        assertTrue(step(input(6, vix = 25.6)).hardVixZero)
+        for (day in 7..8) assertTrue(step(input(day, vix = 25.5)).hardVixZero)
+        assertFalse(step(input(9, vix = 25.5)).hardVixZero)
     }
 
     @Test fun runnerTriggerReleaseGateAndAnchor() {
@@ -36,7 +36,7 @@ class Dd4d76EngineTest {
         assertTrue(step(input(2, 101.1)).softRunnerEpisodeStarted)
         for (day in 3..6) assertEquals(15.0, step(input(day, 106.0)).finalTarget, 0.0)
         assertTrue(state.qLatched && state.priceLatched)
-        assertEquals("SMA200_GATE_BLOCKED", step(input(7, 102.0)).baseEvent)
+        assertEquals("SMA200_GATE_BLOCKED", step(input(7, 102.0).copy(tqqqMa200 = 103.0)).baseEvent)
         val release = step(input(8, 107.0))
         assertEquals("ANCHOR_MUTATION_COMPLETE", release.baseEvent)
         assertEquals(106.0, state.softAnchor!!, 0.0)
@@ -44,12 +44,12 @@ class Dd4d76EngineTest {
         assertEquals(100.0, step(input(9)).finalTarget, 0.0)
     }
 
-    @Test fun runnerRespectsOverheatResidualAndCooldownUsesCalendarDays() {
+    @Test fun runnerMayLiftOverheatResidualAndCooldownUsesCalendarDays() {
         state = Dd4d76State(softAnchor = 160.0, runnerStatus = RunnerStatus.ACTIVE)
-        assertEquals(2.5, step(input(0, 145.0)).baseTarget, 0.0)
+        assertEquals(15.0, step(input(0, 145.0)).baseTarget, 0.0)
         state = Dd4d76State(hadForceExit = true, lastForceExitDate = start)
         assertEquals(0.0, step(input(13)).baseTarget, 0.0)
-        assertEquals(0.0, Dd4d76Engine.evaluate(state, input(14).copy(qqqRsi14 = 40.99)).signal.baseTarget, 0.0)
+        assertEquals(0.0, Dd4d76Engine.evaluate(state, input(14).copy(qqqRsi14 = 35.99)).signal.baseTarget, 0.0)
         assertEquals(100.0, step(input(14)).baseTarget, 0.0)
     }
 
@@ -60,7 +60,7 @@ class Dd4d76EngineTest {
         assertFalse(panic(1, 85.0).contrarianActive)
         assertEquals(0, panic(2, 87.0).confirmation)
         for (i in 3..4) assertFalse(panic(i, 86.0).contrarianActive)
-        assertEquals(100.0, panic(5, 86.0).finalTarget, 0.0)
+        assertEquals(97.5, panic(5, 86.0).finalTarget, 0.0)
         for (i in 6..8) assertTrue(panic(i, 87.0).contrarianActive)
         assertTrue(panic(9, 86.0).contrarianActive)
         for (i in 10..12) assertTrue(panic(i, 87.0).contrarianActive)
@@ -84,14 +84,14 @@ class Dd4d76EngineTest {
         val bought = hard(4, 60.0)
         assertTrue(bought.fill!!.catchup)
         assertEquals(60.0, bought.entryMark!!, 0.0)
-        assertTrue(hard(5, 48.01).contrarianActive)
-        val stop = hard(6, 48.0)
+        assertTrue(hard(5, 54.01).contrarianActive)
+        val stop = hard(6, 54.0)
         assertEquals("stop", stop.exitReason)
         assertEquals(0, stop.confirmation)
         assertEquals(0, state.overlay.grace)
         assertTrue(stop.retryLocked && stop.account.quantity > 0)
         assertEquals(stop.baseTarget, stop.finalTarget, 0.0)
-        assertTrue(hard(7, 48.0, 30.0).fill!!.quantity < 0)
+        assertTrue(hard(7, 54.0, 30.0).fill!!.quantity < 0)
         for (i in 8..10) assertTrue(step(input(i)).retryLocked)
         assertTrue(state.resetReady)
         assertTrue(step(input(11, 101.1)).retryLocked)
@@ -132,7 +132,7 @@ class Dd4d76EngineTest {
         val trimmed = step(input(5, 115.0))
         assertEquals(qty * 115, trimmed.equity, 1e-8)
         val reduced = step(input(6, 116.0))
-        assertEquals(.925, reduced.account.applied, 0.0)
+        assertEquals(.875, reduced.account.applied, 0.0)
         val drift = step(input(7, 117.0))
         assertNull(drift.fill)
         assertNotEquals(reduced.exposure, drift.exposure, 1e-6)

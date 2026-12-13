@@ -1,6 +1,6 @@
 package com.fortq.wittq
 
-const val STRATEGY_ID = "dd4d76c3ff2b7762528c0b0c08df892eeddfbf51c0ac9f6d7a979c0ff86b3ab4"
+const val STRATEGY_ID = "5ad83a6ebc19c80b3052dead6ef81299dc027aefc3fed3608176300bbc78df3d"
 
 internal object Dd4d76Replay {
     /** Base indicators use common prehistory. Overlay and account start fresh in each context. */

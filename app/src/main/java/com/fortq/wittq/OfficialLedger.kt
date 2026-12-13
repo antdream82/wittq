@@ -61,14 +61,14 @@ internal class OfficialLedger(private val db: SQLiteDatabase) {
             }.nullSafe()).create()
 
         fun create(db: SQLiteDatabase) {
-            db.execSQL("CREATE TABLE official_v1 (day TEXT PRIMARY KEY NOT NULL, record TEXT NOT NULL)")
+            db.execSQL("CREATE TABLE official_5ad83a_v1 (day TEXT PRIMARY KEY NOT NULL, record TEXT NOT NULL)")
             // Pre-contract history contributes returns only, never historical Official claims.
-            db.execSQL("CREATE TABLE marks_v1 (day TEXT PRIMARY KEY NOT NULL, equity REAL NOT NULL)")
+            db.execSQL("CREATE TABLE marks_5ad83a_v1 (day TEXT PRIMARY KEY NOT NULL, equity REAL NOT NULL)")
         }
     }
 
     fun last(): Official? = db.rawQuery(
-        "SELECT day,record FROM official_v1 ORDER BY day DESC LIMIT 1", null,
+        "SELECT day,record FROM official_5ad83a_v1 ORDER BY day DESC LIMIT 1", null,
     ).use { c ->
         if (!c.moveToFirst()) null else codec.fromJson(c.getString(1), Official::class.java).also {
             it.validate()
@@ -76,7 +76,7 @@ internal class OfficialLedger(private val db: SQLiteDatabase) {
         }
     }
 
-    fun marks() = db.rawQuery("SELECT day,equity FROM marks_v1 ORDER BY day DESC LIMIT 300", null).use { c ->
+    fun marks() = db.rawQuery("SELECT day,equity FROM marks_5ad83a_v1 ORDER BY day DESC LIMIT 300", null).use { c ->
         buildList { while (c.moveToNext()) add(Mark(LocalDate.parse(c.getString(0)), c.getDouble(1))) }.reversed()
     }
 
@@ -86,9 +86,9 @@ internal class OfficialLedger(private val db: SQLiteDatabase) {
         try {
             val prior = last()
             if (prior != null) require(warmup.isEmpty() && UsSessions.next(prior.day) == value.day)
-            db.execSQL("INSERT INTO official_v1 VALUES (?,?)", arrayOf(value.day.toString(), codec.toJson(value)))
+            db.execSQL("INSERT INTO official_5ad83a_v1 VALUES (?,?)", arrayOf(value.day.toString(), codec.toJson(value)))
             for (m in warmup + Mark(value.day, value.signal.equity)) {
-                db.execSQL("INSERT INTO marks_v1 VALUES (?,?)", arrayOf<Any>(m.date.toString(), m.equity))
+                db.execSQL("INSERT INTO marks_5ad83a_v1 VALUES (?,?)", arrayOf<Any>(m.date.toString(), m.equity))
             }
             db.setTransactionSuccessful()
         } finally {
