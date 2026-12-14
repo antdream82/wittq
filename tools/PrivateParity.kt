@@ -19,7 +19,7 @@ internal data class Warmup(val history: List<Dd4d76Bar>, val gain: Double, val l
         private const val HASH = "37bba756ddb5ae5537792d87e7e6e0d3cadf04527ac9059e18ba7950b981523d"
 
         fun parse(bytes: ByteArray): Warmup {
-            require(bytes.sha256() == HASH) { "5ad83a 초기 자료 버전 또는 해시 오류" }
+            require(bytes.sha256() == HASH) { "153333 초기 자료 버전 또는 해시 오류" }
             val lines = bytes.decodeToString().trimEnd().lines()
             val (_, gain, loss) = lines.first().split(',')
             val bars = lines.drop(1).map { line ->
@@ -98,7 +98,7 @@ fun main(args: Array<String>) {
             val a = s.account
             val close = s.tqqqClose
             val target = s.finalTarget / 100
-            val raw = if (s.shadowActive) .975 else s.baseTarget / 100
+            val raw = if (s.shadowActive) 1.0 else s.baseTarget / 100
             val blocked = s.pending != null && signals.getOrNull(i + 1)?.account?.deferred == true
             val decision = when {
                 s.pending == null || i == signals.lastIndex -> ""

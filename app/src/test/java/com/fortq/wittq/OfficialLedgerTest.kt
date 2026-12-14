@@ -25,36 +25,36 @@ class OfficialLedgerTest {
         return MarketData(value(day), 20.0, days.map(value), days.map(UsSessions::cutoff), UsSessions.cutoff(day))
     }
 
-    private fun book(day: LocalDate, final: Double = 46.1, scale: Double = 1.0): SessionBook {
+    private fun book(day: LocalDate, final: Double = 45.6, scale: Double = 1.0): SessionBook {
         val t = data(day) { (50 + it.toEpochDay() % 500 * .0001) * scale }
         val q = data(day) { 100.0 }
         val v = data(day) { when (it) {
             d -> final
-            UsSessions.previous(UsSessions.previous(d)) -> 35.4
+            UsSessions.previous(d) -> 35.0
             else -> 20.0
         } }
         return SessionBook(listOf(t, q, q, v), day)
     }
 
     private fun cut(day: LocalDate) = Print(when(day) {
-        d -> 45.9
-        next -> 20.0
-        else -> 59.8
+        d -> 45.4
+        next -> 59.15
+        else -> 20.0
     }, UsSessions.cutoff(day))
 
     @Test fun restartFinalRevisionR4AndAtomicFailure() {
         val store = SoftRunner17dHistoryStore.get(RuntimeEnvironment.getApplication())
         val db = store.writableDatabase
         var ledger = OfficialLedger(db)
-        db.execSQL("CREATE TRIGGER fail_mark BEFORE INSERT ON marks_5ad83a_v1 BEGIN SELECT RAISE(ABORT,'stop'); END")
+        db.execSQL("CREATE TRIGGER fail_mark BEFORE INSERT ON marks_153333_v1 BEGIN SELECT RAISE(ABORT,'stop'); END")
         assertThrows(RuntimeException::class.java) { book(d).advance(null, ::cut, ledger::append) }
         assertNull(ledger.last())
         assertTrue(ledger.marks().isEmpty())
         db.execSQL("DROP TRIGGER fail_mark")
-        val first = book(d, 45.9).advance(null, ::cut, ledger::append)
+        val first = book(d, 45.4).advance(null, ::cut, ledger::append)
         assertFalse(first.state.vixLock)
         assertFalse(first.state.r4)
-        assertTrue(book(d).advance(null, { Print(46.1, end) }) { _, _ -> }.state.vixLock)
+        assertTrue(book(d).advance(null, { Print(45.6, end) }) { _, _ -> }.state.vixLock)
         store.close()
         ledger = OfficialLedger(store.writableDatabase)
         val restored = ledger.last()!!
@@ -62,7 +62,7 @@ class OfficialLedgerTest {
         assertThrows(IllegalArgumentException::class.java) { ledger.append(first) }
         val revised = book(d)
         assertEquals(first, revised.advance(restored, { error("redecided") }, ledger::append))
-        val quotes = listOf(50.0, 100.0, 100.0, 46.1).map { Print(it, end + 900_000) }
+        val quotes = listOf(50.0, 100.0, 100.0, 45.6).map { Print(it, end + 900_000) }
         val now = end + 9 * 3600_000
         val preview = revised.view(restored, ledger.marks(), quotes, now)
         assertTrue(preview.statusMessage.contains("CLOSED"))
@@ -77,12 +77,35 @@ class OfficialLedgerTest {
         }
         assertEquals(first, ledger.last())
         val later = book(third).advance(first, ::cut, ledger::append)
-        assertEquals(46.1, later.denominator, 0.0)
+        assertEquals(20.0, later.denominator, 0.0)
         assertFalse(later.signal.r4)
-        assertTrue(book(third, 45.9).advance(first, ::cut) { _, _ -> }.signal.r4)
+        val nextDecision = book(next).advance(first, ::cut) { _, _ -> }
+        assertEquals(45.6, nextDecision.denominator, 0.0)
+        assertFalse(nextDecision.signal.r4)
+        assertTrue(book(next, 45.4).advance(first, ::cut) { _, _ -> }.signal.r4)
         assertEquals(later, ledger.last())
         assertEquals(302, store.readableDatabase.rawQuery(
-            "SELECT COUNT(*) FROM marks_5ad83a_v1", null).use { c -> c.moveToFirst(); c.getInt(0) })
+            "SELECT COUNT(*) FROM marks_153333_v1", null).use { c -> c.moveToFirst(); c.getInt(0) })
+    }
+
+    @Test fun oneDayR4PreviewRequiresFinalPreviousEquitySession() {
+        val first = book(d, 45.4).advance(null, ::cut) { _, _ -> }
+        val at = end + 3600_000L
+        val quotes = listOf(50.0, 100.0, 100.0, 59.15).map { Print(it, at) }
+        val pending = book(d).view(first, emptyList(), quotes, end + 60_000)
+        assertFalse(pending.previewNotice)
+        assertTrue(pending.finalPending)
+        assertNull(pending.display().previewDate)
+        val unavailable = book(d).view(first, emptyList(), quotes, at, finalPending = true)
+        assertFalse(unavailable.previewNotice)
+        assertTrue(unavailable.finalPending)
+        assertEquals(first.signal, unavailable.official)
+        val confirmed = book(d).view(first, emptyList(), quotes, at)
+        assertFalse(confirmed.finalPending)
+        assertFalse(confirmed.preview.r4) // 59.15 / final 45.6 - 1 < 30%
+        val different = book(d, 45.4).view(first, emptyList(), quotes, at)
+        assertTrue(different.preview.r4) // 59.15 / final 45.4 - 1 > 30%
+        assertEquals(first.signal, confirmed.official)
     }
 
     @Test fun splitChangesWorkingUnitsOnlyAndOnlyOnce() {
@@ -106,7 +129,7 @@ class OfficialLedgerTest {
         SQLiteDatabase.create(null).use { db ->
             db.execSQL("CREATE TABLE daily_bars(close REAL)")
             db.execSQL("INSERT INTO daily_bars VALUES (45.9)")
-            SoftRunner17dHistoryStore.get(RuntimeEnvironment.getApplication()).onUpgrade(db, 1, 3)
+            SoftRunner17dHistoryStore.get(RuntimeEnvironment.getApplication()).onUpgrade(db, 1, 4)
             assertNull(OfficialLedger(db).last())
             db.rawQuery("SELECT close FROM daily_bars", null).use { c ->
                 assertTrue(c.moveToFirst())
@@ -123,9 +146,19 @@ class OfficialLedgerTest {
             db.execSQL("CREATE TABLE marks_v1(day TEXT PRIMARY KEY NOT NULL, equity REAL NOT NULL)")
             db.execSQL("INSERT INTO official_v1 VALUES ('2026-11-27', 'old-strategy-record')")
             db.execSQL("INSERT INTO marks_v1 VALUES ('2026-11-27', 123456)")
-            SoftRunner17dHistoryStore.get(RuntimeEnvironment.getApplication()).onUpgrade(db, 2, 3)
+            db.execSQL("CREATE TABLE official_5ad83a_v1(day TEXT PRIMARY KEY NOT NULL, record TEXT NOT NULL)")
+            db.execSQL("CREATE TABLE marks_5ad83a_v1(day TEXT PRIMARY KEY NOT NULL, equity REAL NOT NULL)")
+            db.execSQL("INSERT INTO official_5ad83a_v1 VALUES ('2026-11-27', 'old-5ad83a-record')")
+            db.execSQL("INSERT INTO marks_5ad83a_v1 VALUES ('2026-11-27', 654321)")
+            SoftRunner17dHistoryStore.get(RuntimeEnvironment.getApplication()).onUpgrade(db, 3, 4)
             assertNull(OfficialLedger(db).last())
             assertTrue(OfficialLedger(db).marks().isEmpty())
+            db.rawQuery("SELECT record FROM official_5ad83a_v1", null).use { c ->
+                assertTrue(c.moveToFirst()); assertEquals("old-5ad83a-record", c.getString(0))
+            }
+            db.rawQuery("SELECT equity FROM marks_5ad83a_v1", null).use { c ->
+                assertTrue(c.moveToFirst()); assertEquals(654321.0, c.getDouble(0), 0.0)
+            }
             db.rawQuery("SELECT record FROM official_v1", null).use { c ->
                 assertTrue(c.moveToFirst())
                 assertEquals("old-strategy-record", c.getString(0))
@@ -142,7 +175,7 @@ class OfficialLedgerTest {
     }
 
     @Test fun delayedVixAndMissingConflictingOrPostCloseBucketsCannotFinalize() {
-        val intraday = MarketData(46.1, 20.0, listOf(45.9, 46.1), listOf(end - 900_000, end), end + 900_000)
+        val intraday = MarketData(46.1, 20.0, listOf(45.4, 46.1), listOf(end - 900_000, end), end + 900_000)
         fun sample(data: MarketData) = SessionQuotes.cutoff(data, d, end + 900_000)
         assertEquals(cut(d), sample(intraday))
         assertEquals(13, end.inNewYork().hour)
@@ -174,14 +207,14 @@ class OfficialLedgerTest {
     }
 
     @Test fun lockCalmCountUsesOnlyOfficialObservations() {
-        val first = book(d).advance(null, { Print(46.1, end) }) { _, _ -> }
+        val first = book(d).advance(null, { Print(45.6, end) }) { _, _ -> }
         assertTrue(first.state.vixLock)
         val second = book(next, 19.0).advance(first, { Print(20.0, UsSessions.cutoff(it)) }) { _, _ -> }
         assertEquals(1, second.state.vixCalmDays)
         val thirdRecord = book(third, 55.0).advance(second, { Print(20.0, UsSessions.cutoff(it)) }) { _, _ -> }
         assertEquals(2, thirdRecord.state.vixCalmDays)
         assertTrue(thirdRecord.state.vixLock)
-        assertEquals(55.0, thirdRecord.denominator, 0.0)
+        assertEquals(20.0, thirdRecord.denominator, 0.0)
     }
 
     @Test fun onlyFinalVixRowsEnterMarketHistory() = runBlocking {
@@ -214,7 +247,7 @@ class OfficialLedgerTest {
         assertFalse(last.previewNotice)
         assertEquals(good.preview, last.preview)
         assertFalse(preview(at, Print(46.1, at), true).previewNotice)
-        assertTrue(preview(end + 3600_000, Print(46.1, end), true).previewNotice)
+        assertTrue(preview(end + 3600_000, Print(45.6, end), true).previewNotice)
         val none = preview(at, Print(Double.NaN, at))
         assertNull(none.display().previewDate)
         assertFalse(none.previewNotice)

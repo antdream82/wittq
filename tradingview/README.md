@@ -1,9 +1,9 @@
-# Active TQQQ strategy · 5ad83a
+# Active TQQQ strategy · 153333
 
-**Use [tqqq_5ad83a.pine](tqqq_5ad83a.pine)** with the Android 5ad83a profile.
-See [5AD83A.md](../5AD83A.md) for exact parameters, migration, limitations and verification.
-The dd4d76 scripts below are historical rollback references, not the active strategy.
-Alerts are disabled by default. Use the existing canonical 15-minute TQQQ alert host and recreate alerts explicitly when switching scripts.
+**Use [tqqq_153333.pine](tqqq_153333.pine)** with the Android 153333 profile.
+See [153333.md](../153333.md) for exact parameters, migration, limitations and verification.
+The 5ad83a and dd4d76 scripts are historical rollback references, not the active strategy.
+R4 uses the previous equity session final VIX. Preview waits until that final print is available. Alerts are disabled by default. Use the existing canonical 15-minute TQQQ alert host and recreate alerts explicitly when switching scripts.
 
 ---
 

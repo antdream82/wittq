@@ -50,7 +50,7 @@ data class Dd4d76RowInput(
     val tqqqMa210: Double,
     val tqqqVol20: Double,
     val tqqqVol40: Double,
-    val vixTwoSessionsAgo: Double,
+    val vixPreviousFinal: Double,
     val tqqqDispSlope45: Double?,
     val spyMa200: Double,
     val tqqqSma130: Double?,
@@ -189,6 +189,6 @@ data class Overlay(
     fun advance(latch: Boolean, common: Boolean, cheap: Boolean, eligible: Boolean): Overlay {
         val streak = if (eligible) count + 1 else 0
         val age = if (active && common && !cheap) grace + 1 else 0
-        return Overlay(latch, if (active) common && age <= 3 else streak >= 3, streak, age)
+        return Overlay(latch, if (active) common && age <= 2 else streak >= 3, streak, age)
     }
 }

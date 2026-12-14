@@ -73,7 +73,7 @@ object Dd4d76Notifier {
                     context = context,
                     channelId = OFFICIAL_CHANNEL,
                     notificationId = OFFICIAL_NOTIFICATION_ID,
-                    title = "5ad83a $event",
+                    title = "153333 $event",
                     shortText = "${ratioLabel(priorOfficial)} → ${ratioLabel(snapshot.official.finalTarget)}",
                     body = buildString {
                         append("${ratioLabel(priorOfficial)} → ${ratioLabel(snapshot.official.finalTarget)}")
@@ -105,7 +105,7 @@ object Dd4d76Notifier {
                     context = context,
                     channelId = PREVIEW_CHANNEL,
                     notificationId = PREVIEW_NOTIFICATION_ID,
-                    title = "5ad83a 예상 목표",
+                    title = "153333 예상 목표",
                     shortText = "${ratioLabel(priorPreview)} → ${ratioLabel(snapshot.preview.finalTarget)}",
                     body = buildString {
                         append("PREVIEW ${snapshot.previewDate} · 변경 가능")
@@ -165,16 +165,16 @@ object Dd4d76Notifier {
         manager.createNotificationChannel(
             NotificationChannel(
                 OFFICIAL_CHANNEL,
-                "5ad83a 공식 목표",
+                "153333 공식 목표",
                 NotificationManager.IMPORTANCE_HIGH,
-            ).apply { description = "장후 확정된 5ad83a 목표 변경" },
+            ).apply { description = "장후 확정된 153333 목표 변경" },
         )
         manager.createNotificationChannel(
             NotificationChannel(
                 PREVIEW_CHANNEL,
-                "5ad83a 예상 목표",
+                "153333 예상 목표",
                 NotificationManager.IMPORTANCE_HIGH,
-            ).apply { description = "최근 시세 기반 5ad83a 예상 목표 변경" },
+            ).apply { description = "최근 시세 기반 153333 예상 목표 변경" },
         )
     }
 

@@ -1,0 +1,78 @@
+{
+  "candidate_id": "153333bdb19be7beefb9c2191ae20a1b7484cf2502d957678d53f630da6d7839",
+  "config": {
+    "base": {
+      "family": "R4",
+      "config": {
+        "thr_vol_in": 5.6,
+        "spy_risk_ratio": 0.997,
+        "vix_lock_trigger": 45.5,
+        "vix_unlock_level": 28.5,
+        "cooldown_days": 14.0,
+        "cooldown_rsi": 40.0,
+        "entry100_disp": 101.0,
+        "profit_trim_ratio": 1.18,
+        "profit_trim_exposure": 75.0,
+        "trim_mid1_disp": 110.5,
+        "trim_mid1_exposure": 87.5,
+        "trim_mid2_disp": 140.0,
+        "trim_mid2_exposure": 5.0,
+        "trim5_arm_disp": 143.5,
+        "disp_trail_giveback": 4.5,
+        "final_trail_exposure": 2.5,
+        "exit_disp": 156.5,
+        "use_vix_lock": true,
+        "entry100_requires_qqq_bull": true,
+        "overheat_ma_type": "sma",
+        "overheat_ma_length": 210
+      },
+      "lifecycle": {
+        "stop_ratio": 0.965,
+        "runner_exposure": 15.0,
+        "trigger_confirmation_rows": 2,
+        "runner_application": "override_to_R",
+        "cooldown_precedence": "runner_dominant",
+        "oh_residual_interaction": "residual_to_R_allowed",
+        "reclaim_gap": 0.03,
+        "qualifying_target_q": 66.67,
+        "release_confirmation_n": 4,
+        "risk_clear_rows": 5,
+        "pending_expiry": 60,
+        "anchor_update_mode": "upward_ratchet",
+        "anchor_source": "release_close",
+        "noop_consumption": "remain_pending",
+        "post_release_return": "immediate_normal_return",
+        "runner_reactivation": "reset_confirmation",
+        "release_sma200_gate_mode": "on",
+        "release_sma200_min_disp": 100.5
+      },
+      "contrarian": {
+        "base_profile": "D",
+        "cheap_threshold_bp": 8600,
+        "confirmation_rows": 3,
+        "contrarian_exposure_halfpct_tick": 200,
+        "contrarian_mode": "ON",
+        "exit_mode": "PERSISTENCE_GRACE",
+        "min_equity_drawdown_bp": 0,
+        "risk_scope": "ANY_HARD",
+        "sma_length": 130,
+        "persistence_rows": 2,
+        "allow_panic_override": true
+      },
+      "params": [
+        1,
+        0.3
+      ],
+      "cost": 1,
+      "trim": 0,
+      "scale": 1.0
+    },
+    "stop": 0.125,
+    "hr": {},
+    "vol_rule": {
+      "mode": "V1",
+      "long": 40,
+      "long_threshold": 5.5
+    }
+  }
+}
