@@ -146,7 +146,7 @@ object Dd4d76DataSource {
         // The final VIX revision belongs only to market history. Never replay the decision.
         val missingFinal = nowMillis >= finalAt && cache.getString("final", null) != through.toString()
         if (missingFinal && data.last().regularMarketTimeMillis == null) {
-            optional { syncDaily(vix) }?.let { data[3] = it }
+            optional { syncDaily(vix) }?.let { data[3] = it; book = SessionBook(data, through) }
         }
         val held = mutableSetOf<String>()
         val poll = MarketRefreshSchedule.quoteWindow(now)
@@ -231,7 +231,7 @@ internal class SessionBook(data: List<MarketData>, private val through: LocalDat
             val state = last?.resume(bars.last().tqqqClose)
             val result = Dd4d76Replay.replay(bars + current, 0, prior = state)
             val value = Official(result.finalState, result.signals.last(), current, quote.at,
-                bars[bars.lastIndex - 1].vixClose, state?.r4 ?: result.signals.dropLast(1).last().r4)
+                bars.last().vixClose, state?.r4 ?: result.signals.dropLast(1).last().r4)
             save(value, result.signals.dropLast(1).takeLast(299).map { Mark(it.date, it.equity) })
             last = value
         }
@@ -244,12 +244,18 @@ internal class SessionBook(data: List<MarketData>, private val through: LocalDat
     ): Dd4d76AppSnapshot {
         require(committed.day == through && through == UsSessions.latestOfficial(now.inNewYork()))
         val date = UsSessions.next(through)
-        // The last VIX close is never a denominator for this virtual bar.
-        val history = dates.map { d -> if (d == through) row(d, committed.input.vixClose) else row(d) }
+        // R4 uses the last completed daily VIX close, never the earlier decision print.
+        val denominatorPending = now < UsSessions.cutoff(through) + SessionQuotes.bucket ||
+            finalPending || maps[3][through] == null
+        val history = dates.map { d -> if (d == through && denominatorPending) row(d, committed.input.vixClose) else row(d) }
         val preview = Dd4d76Bar(date, quotes[1].price, quotes[0].price, quotes[2].price, quotes[3].price)
         val state = committed.resume(history.last().tqqqClose)
         val vixStatus = SessionQuotes.vixStatus(quotes[3], now, "^VIX" in held)
-        val blocked = pause ?: if (vixStatus == "NO DATA") "VIX NO DATA" else null
+        val blocked = pause ?: when {
+            denominatorPending -> "VIX FINAL 대기"
+            vixStatus == "NO DATA" -> "VIX NO DATA"
+            else -> null
+        }
         val signal = if (blocked == null) Dd4d76Replay.replay(history + preview, 0, prior = state).signals.single()
             else committed.signal
         val prices = history.map { it.tqqqClose }
@@ -268,7 +274,7 @@ internal class SessionBook(data: List<MarketData>, private val through: LocalDat
                 (blocked?.let { "\n$it$warning" } ?: "\nPREVIEW $date ET$warning\n$detail"), committed.previousR4,
             previewNotice = blocked == null && vixStatus != "LAST" && !throttled && symbols.take(3).none { it in held } &&
                 SessionQuotes.aligned(quotes) && quotes.take(3).all { SessionQuotes.recent(it, now) },
-            finalPending = finalPending,
+            finalPending = denominatorPending,
         )
     }
 }

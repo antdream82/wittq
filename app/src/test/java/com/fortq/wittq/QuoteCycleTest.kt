@@ -23,7 +23,7 @@ class QuoteCycleTest {
         // native test connection directly, including rows from other test classes.
         val store = SoftRunner17dHistoryStore.get(context)
         val db = store.writableDatabase
-        for (table in listOf("official_5ad83a_v1", "marks_5ad83a_v1", "daily_bars", "metadata")) {
+        for (table in listOf("official_153333_v1", "marks_153333_v1", "daily_bars", "metadata")) {
             db.delete(table, null, null)
         }
         store.close()
@@ -75,17 +75,17 @@ class QuoteCycleTest {
                 "1d" -> {
                     val days = UsSessions.sessions((from * 1000).inNewYork().toLocalDate(), day).toList()
                     val final = at >= end + 900_000
-                    val value = if (symbol == "^VIX" && final) 46.1 else 45.9
+                    val value = if (symbol == "^VIX" && final) 45.6 else 45.4
                     MarketData(value, 20.0, days.map { if (it == day) value else 20.0 },
                         days.map(UsSessions::cutoff), if (symbol == "^VIX" && final) end + 900_000 else end)
                 }
-                "15m" -> MarketData(45.9, 20.0, listOf(45.9), listOf(end - 900_000),
+                "15m" -> MarketData(45.4, 20.0, listOf(45.4), listOf(end - 900_000),
                     if (late) end - 1 else end)
                 else -> {
                     assertNotNull(early)
                     if (limit) throw YahooThrottled()
                     if (symbol == "QQQ") throw java.io.IOException("optional")
-                    MarketData(45.9, 20.0, listOf(50.0), listOf(at - 1000), end)
+                    MarketData(45.4, 20.0, listOf(50.0), listOf(at - 1000), end)
                 }
             }
         }) {
@@ -117,7 +117,7 @@ class QuoteCycleTest {
         assertEquals(listOf("^VIX/1d", "TQQQ/1m", "QQQ/1m", "SPY/1m"), requests)
         assertTrue(second.statusMessage.contains("ETF 시각 불일치"))
         assertEquals(first.official, second.official)
-        assertEquals(46.1, store.read("^VIX")!!.dailyMap().getValue(day), 0.0)
+        assertEquals(45.6, store.read("^VIX")!!.dailyMap().getValue(day), 0.0)
         assertTrue(second.preview.hardVixZero)
         at += 900_000
         requests.clear()

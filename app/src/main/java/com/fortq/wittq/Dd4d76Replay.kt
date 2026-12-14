@@ -1,6 +1,6 @@
 package com.fortq.wittq
 
-const val STRATEGY_ID = "5ad83a6ebc19c80b3052dead6ef81299dc027aefc3fed3608176300bbc78df3d"
+const val STRATEGY_ID = "153333bdb19be7beefb9c2191ae20a1b7484cf2502d957678d53f630da6d7839"
 
 internal object Dd4d76Replay {
     /** Base indicators use common prehistory. Overlay and account start fresh in each context. */
@@ -39,7 +39,7 @@ internal object Dd4d76Replay {
         for (i in start until bars.size) {
             val step = Dd4d76Engine.evaluate(state, Dd4d76RowInput(
                 bars[i], ma3[i]!!, ma161[i]!!, rsi[i]!!, ma200[i]!!, ma210[i]!!,
-                rv20[i]!!, rv40[i]!!, bars[i - 2].vixClose, slope[i], spy200[i]!!, sma130[i - contextStart],
+                rv20[i]!!, rv40[i]!!, bars[i - 1].vixClose, slope[i], spy200[i]!!, sma130[i - contextStart],
             ))
             state = step.nextState
             signals += step.signal

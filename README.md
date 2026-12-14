@@ -1,4 +1,4 @@
-**Active TQQQ profile: [5ad83a6ebc19](5AD83A.md) · [TradingView Pine](tradingview/tqqq_5ad83a.pine)**
+**Active TQQQ profile: [153333bdb19b](153333.md) · [TradingView Pine](tradingview/tqqq_153333.pine)**
 
 <h1>TQQQ 200 이평선 & 변형 TQQQ 위젯 
 <br>for 안드로이드용</h1><br>

@@ -57,7 +57,7 @@ def compile_step(text):
 def read(name):
     return pd.read_csv(DATA/(name+'.csv.gz'),float_precision='round_trip')
 
-def inputs(m):
+def inputs(m, r4_period=2):
     x=m.leveraged_close
     q=m.q_close
     ch=q.diff()
@@ -72,15 +72,15 @@ def inputs(m):
     weights=np.arange(-22,23)
     return pd.DataFrame(dict(
         stamp=pd.to_datetime(m.date).astype('datetime64[ns]').astype('int64')//1000000,
-        px=x,vx=m.vix_close,vx2=m.vix_close.shift(2),fast=q.rolling(3).mean(),
+        px=x,vx=m.vix_close,vx2=m.vix_close.shift(r4_period),fast=q.rolling(3).mean(),
         slow=q.rolling(161).mean(),rsi=100-100/(1+wild(gain)/wild(loss)),
         ma=ma,heat=x.rolling(210).mean(),sma=x.rolling(130).mean(),
         spy=m.s_close/m.s_close.rolling(200).mean(),rv20=ret.rolling(20).std(ddof=0),
         rv40=ret.rolling(40).std(ddof=0),
         slope=disp.rolling(45).apply(lambda a:a@weights/(weights@weights),raw=True)),index=m.index)
 
-def run(m,actual=False):
-    data=inputs(m)
+def run(m,actual=False,r4_period=2):
+    data=inputs(m,r4_period)
     start=209
     book=SimpleNamespace(**defaults)
     if actual:
