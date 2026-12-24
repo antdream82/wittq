@@ -37,8 +37,9 @@ class QuoteCycleTest {
         val prices = listOf(Print(41.0, at), Print(620.0, at - 7200_000),
             Print(700.0, at), Print(20.0, end + 900_000))
         val message = SessionQuotes.describe(prices, at)
-        assertTrue(message.contains("QQQ 620.00 12/11 19:00 LAST"))
-        assertTrue(message.contains("VIX 20.00 12/11 16:15 CLOSED"))
+        assertTrue(message.contains("QQQ 620.00 12/12 09:00 지연"))
+        assertTrue(message.contains("VIX 20.00 12/12 06:15 마감"))
+        assertTrue(message.endsWith(" KST"))
         assertTrue(message.contains("ETF 시각 불일치"))
         assertFalse(SessionQuotes.aligned(prices))
         val held = prices[0]
@@ -46,6 +47,20 @@ class QuoteCycleTest {
         assertFalse(SessionQuotes.recent(Print(42.0, overnight - 1), overnight))
         val invalid = MarketData(0.0, 0.0, listOf(Double.NaN, -1.0, 500.0), listOf(at, at, at+1))
         assertEquals(held, SessionQuotes.latest(invalid, invalid, at, held))
+    }
+
+    @Test fun koreanQuoteTimeHandlesWinterSummerAndDateRollover() {
+        fun at(day: String, hour: Int, minute: Int = 0) = LocalDate.parse(day).atTime(hour, minute)
+            .atZone(UsSessions.zone).toInstant().toEpochMilli()
+        assertEquals("12/25 01:34", SessionQuotes.formatKst(at("2026-12-24", 11, 34)))
+        assertEquals("07/02 00:34", SessionQuotes.formatKst(at("2026-07-01", 11, 34)))
+        val now = at("2026-12-24", 11, 34)
+        val quotes = List(3) { Print(100.0, now) } + Print(14.95, now - 900_000)
+        val text = SessionQuotes.describe(quotes, now)
+        assertTrue(text.contains("SPY 100.00 12/25 01:34 최신"))
+        assertTrue(text.contains("VIX 14.95 12/25 01:19 지연"))
+        assertTrue(text.endsWith(" KST"))
+        assertEquals("LAST", SessionQuotes.vixStatus(quotes.last(), now, false))
     }
 
     @Test fun retryAndHolidaySlots() {

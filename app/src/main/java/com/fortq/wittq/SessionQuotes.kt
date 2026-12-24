@@ -1,6 +1,8 @@
 package com.fortq.wittq
 
 import java.time.LocalDate
+import java.time.Instant
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
@@ -63,6 +65,14 @@ internal object SessionQuotes {
     }
 
     private val fmt = DateTimeFormatter.ofPattern("MM/dd HH:mm")
+    private val kst = ZoneId.of("Asia/Seoul")
+    fun formatKst(at: Long): String = Instant.ofEpochMilli(at).atZone(kst).format(fmt)
+    private fun displayKind(kind: String): String = when (kind) {
+        "ASOF" -> "최신"
+        "LAST" -> "지연"
+        "CLOSED" -> "마감"
+        else -> "없음"
+    }
     fun describe(quotes: List<Print>, now: Long, held: List<Boolean> = List(4) { false }): String {
         val names = listOf("TQQQ", "QQQ", "SPY", "VIX")
         return quotes.mapIndexed { i, quote ->
@@ -72,7 +82,7 @@ internal object SessionQuotes {
                 else -> "ASOF"
             }
             String.format(Locale.US, "%s %.2f %s %s", names[i], quote.price,
-                quote.at.inNewYork().format(fmt), kind)
-        }.joinToString(" · ") + if (!aligned(quotes)) " · ETF 시각 불일치" else ""
+                formatKst(quote.at), displayKind(kind))
+        }.joinToString(" · ") + (if (!aligned(quotes)) " · ETF 시각 불일치" else "") + " KST"
     }
 }

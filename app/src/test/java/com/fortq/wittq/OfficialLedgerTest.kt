@@ -65,7 +65,7 @@ class OfficialLedgerTest {
         val quotes = listOf(50.0, 100.0, 100.0, 45.6).map { Print(it, end + 900_000) }
         val now = end + 9 * 3600_000
         val preview = revised.view(restored, ledger.marks(), quotes, now)
-        assertTrue(preview.statusMessage.contains("CLOSED"))
+        assertTrue(preview.statusMessage.contains("마감"))
         assertEquals(LocalDate.parse("2026-11-30"), preview.previewDate)
         assertTrue(preview.preview.hardVixZero)
         repeat(20) {
@@ -86,6 +86,29 @@ class OfficialLedgerTest {
         assertEquals(later, ledger.last())
         assertEquals(302, store.readableDatabase.rawQuery(
             "SELECT COUNT(*) FROM marks_153333_v1", null).use { c -> c.moveToFirst(); c.getInt(0) })
+    }
+
+    @Test fun oldOfficialRecordWithoutDisplayDiagnosticsRemainsReadable() {
+        val store = SoftRunner17dHistoryStore.get(RuntimeEnvironment.getApplication())
+        val db = store.writableDatabase
+        val ledger = OfficialLedger(db)
+        db.delete("official_153333_v1", null, null)
+        db.delete("marks_153333_v1", null, null)
+        try {
+            val first = book(d).advance(null, ::cut, ledger::append)
+            val raw = db.rawQuery("SELECT record FROM official_153333_v1", null).use { c ->
+                assertTrue(c.moveToFirst()); c.getString(0)
+            }
+            val legacy = com.google.gson.Gson().fromJson(raw, com.google.gson.JsonObject::class.java)
+            legacy.getAsJsonObject("signal").remove("ruleChecks")
+            db.execSQL("UPDATE official_153333_v1 SET record = ?", arrayOf(legacy.toString()))
+            val restored = ledger.last()!!
+            assertEquals(first.copy(signal = first.signal.copy(ruleChecks = null)), restored)
+            assertEquals(first.signal.riskIndicators("OFF").primary, restored.signal.riskIndicators("OFF").primary)
+        } finally {
+            db.delete("official_153333_v1", null, null)
+            db.delete("marks_153333_v1", null, null)
+        }
     }
 
     @Test fun oneDayR4PreviewRequiresFinalPreviousEquitySession() {

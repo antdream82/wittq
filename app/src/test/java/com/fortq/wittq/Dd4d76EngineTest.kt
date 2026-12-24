@@ -30,13 +30,59 @@ class Dd4d76EngineTest {
         assertFalse(step(input(9, vix = 28.5)).hardVixZero)
     }
 
+    @Test fun displayRiskIndicatorsUseExactStrategyThresholdsAndIndividualFlags() {
+        fun evaluate(row: Dd4d76RowInput, prior: Dd4d76State = Dd4d76State()) =
+            Dd4d76Engine.evaluate(prior, row).signal
+        val safe = evaluate(input(0).copy(tqqqVol20 = 5.6 / 100, tqqqVol40 = .055))
+        assertTrue(safe.riskIndicators("OFF").primary.all { it.tone == IndicatorTone.NORMAL })
+        val rv = evaluate(input(0).copy(tqqqVol20 = .054, tqqqVol40 = .0718))
+        val primary = rv.riskIndicators("OFF").primary
+        assertEquals(IndicatorLabel("RV20 5.40%"), primary[0])
+        assertEquals(IndicatorLabel("RV40 7.18%", IndicatorTone.RISK), primary[1])
+        assertEquals(IndicatorTone.NORMAL, primary[2].tone)
+        assertEquals(IndicatorTone.NORMAL, primary[3].tone)
+        assertEquals(IndicatorTone.RISK, rv.riskIndicators("OFF").gates.last().tone)
+        val spy = evaluate(input(0).copy(bar = input(0).bar.copy(spyClose = 99.7)))
+        assertEquals(IndicatorTone.RISK, spy.riskIndicators("OFF").primary[2].tone)
+        val vix = evaluate(input(0, vix = 45.5))
+        assertEquals(IndicatorLabel("VIX 고위험", IndicatorTone.RISK), vix.riskIndicators("OFF").primary[3])
+        val locked = evaluate(input(0, vix = 30.0, ago = 30.0), Dd4d76State(vixLock = true))
+        assertEquals(IndicatorLabel("VIX 잠금", IndicatorTone.RISK), locked.riskIndicators("OFF").primary[3])
+        val r4 = evaluate(input(0, vix = 27.0))
+        assertEquals(IndicatorTone.RISK, r4.riskIndicators("OFF").gates[0].tone)
+        val ct = evaluate(input(0), Dd4d76State(retryLocked = true))
+        assertEquals(IndicatorTone.BLOCKED, ct.riskIndicators("잠금").gates[1].tone)
+    }
+
+    @Test fun displayEntryBlocksAreConditionalAndDoNotChangeStrategy() {
+        val row = input(1).copy(qqqMa3 = 89.0, qqqRsi14 = 39.99)
+        val checks = Dd4d76Engine.evaluate(
+            Dd4d76State(hadForceExit = true, lastForceExitDate = start), row).signal
+        assertEquals(listOf("QQQ 추세↓", "쿨다운", "RSI<40"), checks.riskIndicators("OFF").otherBlocks.map { it.text })
+        assertEquals(0.0, checks.finalTarget, 0.0)
+        val noCooldown = Dd4d76Engine.evaluate(Dd4d76State(), input(1).copy(qqqRsi14 = 39.99)).signal
+        assertFalse(noCooldown.riskIndicators("OFF").otherBlocks.any { "RSI" in it.text })
+        val heat = Dd4d76Engine.evaluate(Dd4d76State(), input(1, 111.0)).signal
+        assertEquals(.875 * 100, heat.finalTarget, 0.0)
+        assertTrue(heat.riskIndicators("OFF").otherBlocks.any { it.text == "SMA210 과열" })
+        val waiting = Dd4d76Engine.evaluate(Dd4d76State(priorBaseActive = true),
+            input(1, 90.0).copy(tqqqVol40 = .06)).signal
+        assertTrue(waiting.riskIndicators("OFF").dispBlocked)
+        val cheap = Dd4d76Engine.evaluate(Dd4d76State(priorBaseActive = true),
+            input(1, 86.0).copy(tqqqVol40 = .06)).signal
+        assertFalse(cheap.riskIndicators("OFF").dispBlocked)
+    }
+
     @Test fun runnerTriggerReleaseGateAndAnchor() {
         step(input(0))
         assertEquals(RunnerStatus.TRIGGER_CONFIRMING, step(input(1, 101.1)).runnerStatus)
         assertTrue(step(input(2, 101.1)).softRunnerEpisodeStarted)
         for (day in 3..6) assertEquals(15.0, step(input(day, 106.0)).finalTarget, 0.0)
         assertTrue(state.qLatched && state.priceLatched)
-        assertEquals("SMA200_GATE_BLOCKED", step(input(7, 102.0).copy(tqqqMa200 = 103.0)).baseEvent)
+        val blocked = step(input(7, 102.0).copy(tqqqMa200 = 103.0))
+        assertEquals("SMA200_GATE_BLOCKED", blocked.baseEvent)
+        assertTrue(blocked.riskIndicators("OFF").runnerBlocked)
+        assertTrue(blocked.riskIndicators("OFF").otherBlocks.any { it.text == "SMA200 해제차단" })
         val release = step(input(8, 107.0))
         assertEquals("ANCHOR_MUTATION_COMPLETE", release.baseEvent)
         assertEquals(106.0, state.softAnchor!!, 0.0)

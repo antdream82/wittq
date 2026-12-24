@@ -186,7 +186,11 @@ private fun Dd4d76Content(
     val footerFactor = widthFactor.coerceIn(0.98f, 1.08f)
     val rightWidth = (size.width.value * 0.31f).coerceIn(104f, 138f)
 
-    val topHeight = (size.height.value * 0.34f).coerceIn(72f, 100f)
+    // Reserve vertical space for the individual warning rows on compact launchers.
+    val extraRows = if (snapshot.indicators == null) 0 else
+        1 + if (snapshot.indicators.otherBlocks.isNotEmpty()) 1 else 0
+    val chartReserve = if (size.height.value < 240f) 10f * extraRows else 0f
+    val topHeight = ((size.height.value * 0.34f).coerceIn(72f, 100f) - chartReserve).coerceAtLeast(52f)
 
     val previewDiffers = abs(snapshot.previewTarget - snapshot.officialTarget) >= 0.01
     val officialBaseColor = targetColor(snapshot.officialTarget)
@@ -203,6 +207,8 @@ private fun Dd4d76Content(
     val previewHeadline = if (snapshot.previewDate != null) targetHeadline("PREVIEW ${snapshot.previewDate.takeLast(5)}", snapshot.previewTarget)
         else TargetHeadline("PREVIEW", if ("SPLIT SYNC" in snapshot.statusMessage) "SPLIT SYNC" else "—")
     val statusColor = if (snapshot.stale) Color(0xFFFF453A) else Color(0xFFB0B0B5)
+    val indicators = snapshot.indicators
+    val metricNormal = Color(0xFFB0B0B5)
 
     Box(
         modifier = GlanceModifier
@@ -293,17 +299,21 @@ private fun Dd4d76Content(
                     ),
                 )
 
-                Text(
-                    "TQQQ ${money(snapshot.tqqqClose)} · SMA130 ${snapshot.tqqqSma130?.let(::money) ?: "-"} · Disp ${formatDisp(snapshot.tqqqSma130Ratio)}",
-                    modifier = GlanceModifier
-                        .fillMaxWidth()
-                        .padding(bottom = (0.9f * footerFactor).dp),
-                    style = TextStyle(
-                        color = ColorProvider(Color.White),
-                        fontSize = (9.4f * footerFactor).sp,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                )
+                Row(
+                    modifier = GlanceModifier.fillMaxWidth().padding(bottom = (0.9f * footerFactor).dp),
+                ) {
+                    Text(
+                        "TQQQ ${money(snapshot.tqqqClose)} · SMA130 ${snapshot.tqqqSma130?.let(::money) ?: "-"} · ",
+                        style = TextStyle(color = ColorProvider(Color.White),
+                            fontSize = (9.4f * footerFactor).sp, fontWeight = FontWeight.Bold),
+                    )
+                    Text(
+                        "Disp ${formatDisp(snapshot.tqqqSma130Ratio)}",
+                        style = TextStyle(
+                            color = ColorProvider(if (indicators?.dispBlocked == true) Color(0xFFFF9F0A) else Color.White),
+                            fontSize = (9.4f * footerFactor).sp, fontWeight = FontWeight.Bold),
+                    )
+                }
 
                 Text(
                     "1Y ${formatReturn(snapshot.trailingReturn1y)} · 6M ${formatReturn(snapshot.trailingReturn6m)} · 3M ${formatReturn(snapshot.trailingReturn3m)}",
@@ -317,24 +327,32 @@ private fun Dd4d76Content(
                     ),
                 )
 
-                Text(
-                    "${snapshot.volatility} · R4 ${snapshot.gate} · CT1 ${snapshot.ctStatus}",
-                    modifier = GlanceModifier
-                        .fillMaxWidth()
-                        .padding(bottom = (0.7f * footerFactor).dp),
-                    style = TextStyle(
-                        color = ColorProvider(statusColor),
-                        fontSize = (8.8f * footerFactor).sp,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                )
+                if (indicators != null) {
+                    MetricRow(indicators.primary, metricNormal, 8.8f * footerFactor)
+                    MetricRow(indicators.gates, metricNormal, 8.6f * footerFactor)
+                } else {
+                    // Older display snapshots carry no individual risk flags.
+                    Text("${snapshot.volatility} · R4 ${snapshot.gate} · CT1 ${snapshot.ctStatus}",
+                        style = TextStyle(color = ColorProvider(statusColor),
+                            fontSize = (8.8f * footerFactor).sp, fontWeight = FontWeight.Bold))
+                }
 
-                Text(
-                    "Runner ${runnerStatusLabel(snapshot.runnerStatus)} · ${releaseStatusLabel(snapshot.releaseStatus)} · Contra ${onOff(snapshot.contrarianActive)} · Hard ${onOff(snapshot.hardRisk)} · ${compactReason(snapshot.reason)}",
-                    style = TextStyle(color = ColorProvider(statusColor), fontSize = (8.6f * footerFactor).sp),
-                )
+                val runner = "Runner ${runnerStatusLabel(snapshot.runnerStatus)} · ${releaseStatusLabel(snapshot.releaseStatus)}"
+                val remainder = "Contra ${onOff(snapshot.contrarianActive)}" +
+                    (if (indicators == null) " · Hard ${onOff(snapshot.hardRisk)}" else "") +
+                    " · ${compactReason(snapshot.reason)}"
+                MetricRow(listOf(
+                    IndicatorLabel(runner, if (indicators?.runnerBlocked == true) IndicatorTone.BLOCKED else IndicatorTone.NORMAL),
+                    IndicatorLabel(remainder),
+                ), metricNormal, 8.6f * footerFactor, bold = false)
+                if (indicators?.otherBlocks?.isNotEmpty() == true) {
+                    Text(indicators.otherBlocks.joinToString(" · ") { it.text },
+                        modifier = GlanceModifier.fillMaxWidth(),
+                        style = TextStyle(color = ColorProvider(Color(0xFFFF9F0A)),
+                            fontSize = (8.6f * footerFactor).sp, fontWeight = FontWeight.Bold))
+                }
                 if (snapshot.previewDate != null) Text(
-                    snapshot.statusMessage.substringAfterLast("\n").let { "$it ET" },
+                    snapshot.statusMessage.substringAfterLast("\n"),
                     style = TextStyle(color = ColorProvider(statusColor), fontSize = (8.6f * footerFactor).sp),
                 )
                 val wake = if (refreshDiagnostics.lastTriggerSource == AutoRefreshScheduler.TRIGGER_EXACT_ALARM) {
@@ -455,9 +473,27 @@ private fun formatDisp(value: Double?): String = when {
     else -> String.format(Locale.US, "%.1f%%", value * 100)
 }
 
+@Composable
+private fun MetricRow(labels: List<IndicatorLabel>, normal: Color, fontSize: Float, bold: Boolean = true) {
+    Row(modifier = GlanceModifier.fillMaxWidth()) {
+        labels.forEachIndexed { i, label ->
+            val color = when (label.tone) {
+                IndicatorTone.RISK -> Color(0xFFFF453A)
+                IndicatorTone.BLOCKED -> Color(0xFFFF9F0A)
+                IndicatorTone.NORMAL -> normal
+            }
+            Text(label.text + if (i < labels.lastIndex) " · " else "",
+                style = TextStyle(color = ColorProvider(color), fontSize = fontSize.sp,
+                    fontWeight = if (bold || label.tone != IndicatorTone.NORMAL) FontWeight.Bold else FontWeight.Normal))
+        }
+    }
+}
+
 private fun shortTime(value: Long): String = when {
     value <= 0L -> "-"
-    else -> SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(value))
+    else -> SimpleDateFormat("HH:mm", Locale.getDefault()).apply {
+        timeZone = java.util.TimeZone.getTimeZone("Asia/Seoul")
+    }.format(Date(value))
 }
 
 private fun wakeDrift(value: RefreshDiagnostics): String {

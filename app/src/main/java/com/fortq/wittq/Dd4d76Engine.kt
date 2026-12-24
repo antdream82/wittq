@@ -6,7 +6,8 @@ import kotlin.math.max
 
 /** Frozen D-base, followed by the R4 execution gate and CT1 policy A overlay. */
 object Dd4d76Engine {
-    private const val THR_VOL = 5.6 / 100 // Preserve Python percent-to-fraction rounding
+    internal const val RV20_RISK_LIMIT = 5.6 / 100 // Preserve Python percent-to-fraction rounding
+    internal const val RV40_RISK_LIMIT = .055
     private const val SPY_RISK_RATIO = .997
     private const val LOW_EXPOSURE = 66.67
     private const val ENTRY100_DISP = 101.0
@@ -71,7 +72,7 @@ object Dd4d76Engine {
         val overheatDisp = if (tMa210 > 0.0) tClose / tMa210 * 100.0 else Double.NaN
         val contrarianRatio = tSma130?.takeIf { it > 0.0 }?.let { tClose / it }
         val qqqBull = qMa3 > qMa161
-        val volRisk = tVol > THR_VOL || input.tqqqVol40 > .055
+        val volRisk = tVol > RV20_RISK_LIMIT || input.tqqqVol40 > RV40_RISK_LIMIT
         val spyRisk = spyMa200 > 0.0 && spyClose / spyMa200 <= SPY_RISK_RATIO
 
         if (vixClose >= VIX_LOCK_TRIGGER) {
@@ -94,6 +95,7 @@ object Dd4d76Engine {
         val absPass = !coolingActive
         val rsiPass = qRsi >= COOLDOWN_RSI
         val canEnter = if (s.hadForceExit) absPass && rsiPass else true
+        val cooldownRsiBlocked = s.hadForceExit && !rsiPass
 
         val overheatMaxDispPre = s.overheatMaxDisp
         val trim5ArmedPre = s.trim5Armed
@@ -101,6 +103,7 @@ object Dd4d76Engine {
         val deepArmedPre = s.deepArmed
         val deepHitPre = s.deepHit
 
+        var overheatLimited = false
         var shadowTarget = 0.0
         if (!hardRisk && canEnter) {
             val entry100 = disp >= ENTRY100_DISP && qqqBull
@@ -132,6 +135,7 @@ object Dd4d76Engine {
                     s.deepHit = false
                 }
 
+                overheatLimited = overheatDisp >= TRIM_MID1_DISP || s.trim5Hit
                 val profitHit = s.campaignAnchor?.let { tClose >= it * PROFIT_TRIM_RATIO } ?: false
                 shadowTarget = when {
                     overheatDisp >= EXIT_DISP -> 0.0
@@ -401,6 +405,12 @@ object Dd4d76Engine {
             tqqqSma130Ratio = contrarianRatio,
             tqqqMa200 = input.tqqqMa200,
             vixClose = vixClose,
+            ruleChecks = RuleChecks(
+                qqqTrendBlocked = !qqqBull,
+                cooldownBlocked = coolingActive,
+                cooldownRsiBlocked = cooldownRsiBlocked,
+                overheatLimited = overheatLimited && !runnerOverlayRow,
+            ),
         )
 
         s.previousBaseTarget = baseTarget

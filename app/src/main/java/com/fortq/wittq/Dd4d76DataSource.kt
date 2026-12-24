@@ -273,7 +273,7 @@ internal class SessionBook(data: List<MarketData>, private val through: LocalDat
             prices.takeLast(120), SoftRunner17dIndicators.simpleMovingAverage(prices, 130).takeLast(120),
             marks.performance(12), marks.performance(6), marks.performance(3),
             symbols.zip(maps.map { it.keys.maxOrNull() }).toMap(), now, false,
-            "OFFICIAL $through · VIX ${committed.input.vixClose} @${UsSessions.close(through)} ET" +
+            "OFFICIAL $through ET · VIX ${committed.input.vixClose} @${SessionQuotes.formatKst(committed.decisionAt)} KST" +
                 (blocked?.let { "\n$it$warning" } ?: "\nPREVIEW $date ET$warning\n$detail"), committed.previousR4,
             previewNotice = blocked == null && vixStatus != "LAST" && !throttled && symbols.take(3).none { it in held } &&
                 SessionQuotes.aligned(quotes) && quotes.take(3).all { SessionQuotes.recent(it, now) },

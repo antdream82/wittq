@@ -99,6 +99,14 @@ data class Dd4d76State(
     var lastProcessedDate: LocalDate? = null,
 )
 
+// Optional display diagnostics only: old immutable Official records lack these fields.
+data class RuleChecks(
+    val qqqTrendBlocked: Boolean,
+    val cooldownBlocked: Boolean,
+    val cooldownRsiBlocked: Boolean,
+    val overheatLimited: Boolean,
+)
+
 data class Dd4d76Signal(
     val date: LocalDate,
 
@@ -144,6 +152,7 @@ data class Dd4d76Signal(
     val tqqqSma130Ratio: Double?,
     val tqqqMa200: Double,
     val vixClose: Double,
+    val ruleChecks: RuleChecks? = null,
 ) {
     val equity get() = account.equity(tqqqClose)
     val exposure get() = account.exposure(tqqqClose)

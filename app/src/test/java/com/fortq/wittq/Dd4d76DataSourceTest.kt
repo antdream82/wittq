@@ -43,11 +43,28 @@ class Dd4d76DataSourceTest {
         assertEquals(one.trailingReturn1y, two.trailingReturn1y)
         assertEquals(one.priceHistory, two.priceHistory)
         assertEquals(today, snapshot(Double.NaN).previewDate)
-        assertTrue(snapshot(vix = data(20.0, quoteTime = time(previous, 16))).statusMessage.contains("LAST"))
+        assertTrue(snapshot(vix = data(20.0, quoteTime = time(previous, 16))).statusMessage.contains("지연"))
         val closed = data(55.0, days = dates + today, quoteTime = time(today, 16))
         val result = calculate(closed, closed, closed, closed, time(today, 17))
         assertEquals(today, result.officialDate)
         assertEquals(UsSessions.next(today), result.previewDate)
+    }
+
+    @Test fun legacyQuoteTextRetainsEtAndNewCachedQuotesAgeToDelayed() {
+        val now = time(today, 12).inNewYork()
+        val store = Dd4d76SnapshotStore
+        val modern = snapshot().display()
+        val old = Gson().toJsonTree(modern).asJsonObject
+        old.remove("indicators")
+        old.addProperty("statusMessage", "OFFICIAL $previous\nPREVIEW $today ET\nTQQQ 65.00 09/22 12:00 ASOF")
+        val legacy = store.decode(old.toString(), now, null)!!
+        assertNull(legacy.indicators)
+        assertTrue(legacy.statusMessage.endsWith("12:00 ASOF ET"))
+        assertEquals(modern, store.decode(Gson().toJson(modern), now, null))
+        val aged = store.decode(Gson().toJson(modern), now.plusMinutes(21), null)!!
+        assertTrue(aged.statusMessage.contains("지연"))
+        assertFalse(aged.statusMessage.contains("최신"))
+        assertTrue(aged.statusMessage.endsWith(" KST"))
     }
 
     @Test fun insufficientHistoryAndMissingSessionsFailClosed() {

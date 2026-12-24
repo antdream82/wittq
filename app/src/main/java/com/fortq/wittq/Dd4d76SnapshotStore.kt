@@ -37,6 +37,7 @@ data class Dd4d76WidgetSnapshot(
     val statusMessage: String,
     val stale: Boolean,
     val updatedAtMillis: Long,
+    val indicators: RiskIndicators? = null,
 )
 
 internal fun Dd4d76Signal.gateLabel() = when {
@@ -77,6 +78,7 @@ internal fun Dd4d76AppSnapshot.display(): Dd4d76WidgetSnapshot = with(official) 
         priceHistory.lastOrNull() ?: tqqqClose, sma130History.lastOrNull() ?: tqqqSma130,
         tqqqSma130Ratio, priceHistory, sma130History,
         trailingReturn1y, trailingReturn6m, trailingReturn3m, statusMessage, stale, updatedAtMillis,
+        riskIndicators(ct),
     )
 }
 
@@ -97,7 +99,13 @@ object Dd4d76SnapshotStore {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     internal fun decode(raw: String, now: ZonedDateTime, error: String?): Dd4d76WidgetSnapshot? = runCatching {
-        val cached = gson.fromJson(raw, Dd4d76WidgetSnapshot::class.java)
+        val parsed = gson.fromJson(raw, Dd4d76WidgetSnapshot::class.java)
+        // Older cached quote text was formatted in ET without an explicit suffix.
+        // Never relabel it KST; the immediate upgrade refresh will replace it.
+        val cached = if (parsed.previewDate != null &&
+            !parsed.statusMessage.endsWith(" KST") && !parsed.statusMessage.endsWith(" ET")) {
+            parsed.copy(statusMessage = parsed.statusMessage + " ET")
+        } else parsed
         if (cached.strategy != STRATEGY_ID) return null
         val date = LocalDate.parse(cached.officialDate)
         val stale = cached.stale || error != null || date != UsSessions.latestOfficial(now)
@@ -105,7 +113,7 @@ object Dd4d76SnapshotStore {
             cached.copy(stale = stale, previewDate = null, previewTarget = cached.officialTarget,
                 statusMessage = if (stale) "STALE $date" + (error?.let { " · $it" } ?: "") else "OFFICIAL $date")
         } else if (now.toInstant().toEpochMilli() - cached.updatedAtMillis > 20 * 60_000) {
-            cached.copy(statusMessage = "LAST · " + cached.statusMessage.replace("ASOF", "LAST"))
+            cached.copy(statusMessage = "지연 · " + cached.statusMessage.replace("ASOF", "LAST").replace("최신", "지연"))
         } else cached
     }.getOrNull()
 

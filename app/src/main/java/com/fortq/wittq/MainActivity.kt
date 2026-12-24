@@ -25,6 +25,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -56,6 +60,27 @@ class MainActivity : ComponentActivity() {
 }
 
 
+
+@Composable
+private fun RiskText(labels: List<IndicatorLabel>) {
+    val normal = MaterialTheme.colorScheme.onSurface
+    val risk = MaterialTheme.colorScheme.error
+    val blocked = Color(0xFFBF8100)
+    Text(buildAnnotatedString {
+        labels.forEachIndexed { i, label ->
+            if (i > 0) append(" · ")
+            val color = when (label.tone) {
+                IndicatorTone.NORMAL -> normal
+                IndicatorTone.RISK -> risk
+                IndicatorTone.BLOCKED -> blocked
+            }
+            withStyle(SpanStyle(color = color,
+                fontWeight = if (label.tone == IndicatorTone.NORMAL) FontWeight.Normal else FontWeight.Bold)) {
+                append(label.text)
+            }
+        }
+    })
+}
 
 @Composable
 fun PriceInputScreen() {
@@ -281,8 +306,16 @@ fun PriceInputScreen() {
             Text("공식 ${snapshot.officialDate} · 다음 목표 ${Dd4d76Notifier.ratioLabel(snapshot.officialTarget)}")
             Text(snapshot.holdings)
             Text(snapshot.execution)
-            Text(snapshot.volatility)
-            Text("R4 ${snapshot.gate} · CT1 ${snapshot.ctStatus} · ${snapshot.reason}")
+            val indicators = snapshot.indicators
+            if (indicators == null) {
+                Text(snapshot.volatility)
+                Text("R4 ${snapshot.gate} · CT1 ${snapshot.ctStatus} · ${snapshot.reason}")
+            } else {
+                RiskText(indicators.primary)
+                RiskText(indicators.gates)
+                if (indicators.otherBlocks.isNotEmpty()) RiskText(indicators.otherBlocks)
+                Text(snapshot.reason)
+            }
             if (snapshot.previewDate != null) {
                 Text("PREVIEW ${snapshot.previewDate} · 예상 목표 ${Dd4d76Notifier.ratioLabel(snapshot.previewTarget)}")
             }
