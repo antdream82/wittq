@@ -47,6 +47,27 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
       
+      # Robolectric resolves instrumented SDKs at test runtime, outside Gradle's cache.
+      # Pre-fetch the exact SDK artifacts and verify their upstream SHA-512 hashes.
+      - name: Prepare Robolectric SDKs
+        run: |
+          set -euo pipefail
+          for version in 14-robolectric-10818077-i7 15-robolectric-12650502-i7; do
+            relative="org/robolectric/android-all-instrumented/$version"
+            dest="$HOME/.m2/repository/$relative"
+            mkdir -p "$dest"
+            for ext in jar pom; do
+              name="android-all-instrumented-$version.$ext"
+              url="https://repo.maven.apache.org/maven2/$relative/$name"
+              curl --fail --silent --show-error --location --retry 4 --retry-all-errors --connect-timeout 15 --max-time 240 "$url.sha512" -o "$dest/$name.sha512"
+              if ! (cd "$dest" && printf '%s  %s\n' "$(cat "$name.sha512")" "$name" | sha512sum --check --status); then
+                curl --fail --silent --show-error --location --retry 4 --retry-all-errors --connect-timeout 15 --max-time 240 "$url" -o "$dest/$name.part"
+                (cd "$dest" && printf '%s  %s\n' "$(cat "$name.sha512")" "$name.part" | sha512sum --check)
+                mv "$dest/$name.part" "$dest/$name"
+              fi
+            done
+          done
+
       - name: Test all debug and release units
         run: ./gradlew :app:testDebugUnitTest :app:testReleaseUnitTest
 
@@ -111,6 +132,27 @@ jobs:
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
+
+      # Robolectric resolves instrumented SDKs at test runtime, outside Gradle's cache.
+      # Pre-fetch the exact SDK artifacts and verify their upstream SHA-512 hashes.
+      - name: Prepare Robolectric SDKs
+        run: |
+          set -euo pipefail
+          for version in 14-robolectric-10818077-i7 15-robolectric-12650502-i7; do
+            relative="org/robolectric/android-all-instrumented/$version"
+            dest="$HOME/.m2/repository/$relative"
+            mkdir -p "$dest"
+            for ext in jar pom; do
+              name="android-all-instrumented-$version.$ext"
+              url="https://repo.maven.apache.org/maven2/$relative/$name"
+              curl --fail --silent --show-error --location --retry 4 --retry-all-errors --connect-timeout 15 --max-time 240 "$url.sha512" -o "$dest/$name.sha512"
+              if ! (cd "$dest" && printf '%s  %s\n' "$(cat "$name.sha512")" "$name" | sha512sum --check --status); then
+                curl --fail --silent --show-error --location --retry 4 --retry-all-errors --connect-timeout 15 --max-time 240 "$url" -o "$dest/$name.part"
+                (cd "$dest" && printf '%s  %s\n' "$(cat "$name.sha512")" "$name.part" | sha512sum --check)
+                mv "$dest/$name.part" "$dest/$name"
+              fi
+            done
+          done
 
       - name: Test all release units
         run: ./gradlew :app:testReleaseUnitTest
