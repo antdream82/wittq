@@ -28,7 +28,7 @@ class StockUpdateWorker(
         var autoSuccessorScheduled = false
 
         try {
-            val loaded = Dd4d76DataSource.load(context) { official ->
+            val loaded = Dd4d76DataSource.load(context, receivedAt = System::currentTimeMillis) { official ->
                 Dd4d76SnapshotStore.save(context, official)
                 Dd4d76Notifier.process(context, official)
                 StockWidget().updateAll(context)

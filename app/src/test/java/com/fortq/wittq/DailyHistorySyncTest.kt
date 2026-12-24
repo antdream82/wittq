@@ -46,6 +46,58 @@ class DailyHistorySyncTest {
         }
     }
 
+    @Test fun incompleteBootstrapRequiresFullHistoryEvenWithAuditedSplitsAndCleanOverlap() = runBlocking {
+        val old = bars(oldest)
+        val requests = mutableListOf<LocalDate>()
+        val repaired = DailyHistorySync.prepare("SPY", old, start, now, emptySet(), forceFull = true) {
+            requests += it
+            bars(it)
+        }
+        assertEquals(listOf(oldest), requests)
+        assertTrue(repaired.replace)
+        assertEquals(old.dailyMap(), repaired.bars.dailyMap())
+        requests.clear()
+        val next = DailyHistorySync.prepare("SPY", repaired.bars, start, now, emptySet()) {
+            requests += it
+            bars(it)
+        }
+        assertFalse(next.replace)
+        assertEquals(listOf(old.dailyMap().keys.toList().takeLast(20).first()), requests)
+    }
+
+    @Test fun responseClockAcceptsQuotesReceivedDuringFetchWithoutAdvancingSessionCutoff() = runBlocking {
+        val liveDay = UsSessions.next(through)
+        val cycleStart = stamp(liveDay, 12)
+        val responseAt = cycleStart + 4_000L
+        val quoteAt = cycleStart + 3_000L
+        val old = bars(oldest)
+        val plan = DailyHistorySync.prepare("SPY", old, start, cycleStart, forceFull = true,
+            receivedAt = { responseAt }) {
+            bars(it, end = liveDay).copy(regularMarketTimeMillis = quoteAt, marketState = "REGULAR")
+        }
+        assertTrue(plan.replace)
+        assertEquals(through, plan.bars.dailyMap().keys.last())
+        for (invalid in listOf(
+            bars(oldest, end = liveDay).copy(regularMarketTimeMillis = responseAt + 1),
+            bars(oldest, end = liveDay).copy(regularMarketTimeMillis = quoteAt, currentPrice = 0.0),
+            bars(oldest, end = liveDay).copy(regularMarketTimeMillis = quoteAt, currentPrice = Double.NaN)
+        )) {
+            try {
+                DailyHistorySync.prepare("SPY", old, start, cycleStart, forceFull = true,
+                    receivedAt = { responseAt }) { invalid }
+                fail("Invalid quote accepted")
+            } catch (e: IllegalArgumentException) {
+                assertTrue(e.message, e.message!!.startsWith("SPY 시세"))
+            }
+        }
+        val beforeClose = stamp(liveDay, 15, 59) + 59_000L
+        val closing = DailyHistorySync.prepare("SPY", old, start, beforeClose, forceFull = true,
+            receivedAt = { stamp(liveDay, 16) + 1_000 }) {
+            bars(it, end = liveDay)
+        }
+        assertEquals(through, closing.bars.dailyMap().keys.last())
+    }
+
     @Test fun bothSplitDirectionsRebuildFromRetainedStart() {
         for (price in listOf(25.0, 100.0)) {
             val requests = mutableListOf<LocalDate>()

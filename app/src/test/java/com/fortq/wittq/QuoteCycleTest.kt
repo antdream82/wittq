@@ -129,6 +129,85 @@ class QuoteCycleTest {
         assertTrue(requests.isEmpty())
     }
 
+    @Test fun incompleteSpyAndVixRecoverIndividuallyWithoutResettingOfficialLedger() = runBlocking {
+        val context: Context = RuntimeEnvironment.getApplication()
+        val store = SoftRunner17dHistoryStore.get(context)
+        val through = LocalDate.parse("2026-12-23")
+        val liveDay = UsSessions.next(through)
+        val earliest = through.minusYears(6)
+        val symbols = listOf("TQQQ", "QQQ", "SPY", "^VIX")
+        val close = UsSessions.cutoff(through)
+        val cycleStart = liveDay.atTime(9, 47).atZone(UsSessions.zone).toInstant().toEpochMilli()
+        fun daily(symbol: String, begin: LocalDate, quoteAt: Long): MarketData {
+            val days = UsSessions.sessions(begin, through).toList()
+            val price = if (symbol == "^VIX") 20.0 else 100.0
+            return MarketData(price, price, days.map { price }, days.map(UsSessions::cutoff), quoteAt)
+        }
+        val originalData = symbols.map { daily(it, earliest, close) }
+        symbols.zip(originalData).forEach { (key, data) ->
+            store.replaceBootstrap(key, data, "full", minRows = data.history.size)
+        }
+        val ledger = OfficialLedger(store.writableDatabase)
+        val original = SessionBook(originalData, through).advance(null, { Print(20.0, close) }, ledger::append)
+        val originalMarks = ledger.marks()
+        val originalVersions = symbols.associateWith(store::unitVersion)
+        val originalPrices = symbols.associateWith { store.read(it)!!.dailyMap() }
+
+        // Same APK, legacy on-device histories with matching split markers but
+        // missing canonical markers for exactly the two symbols in the incident.
+        store.writableDatabase.execSQL(
+            "DELETE FROM metadata WHERE meta_key IN ('bootstrap_SPY', 'bootstrap_^VIX')"
+        )
+        assertTrue(store.isBootstrapComplete("TQQQ"))
+        assertTrue(store.isBootstrapComplete("QQQ"))
+        assertFalse(store.isBootstrapComplete("SPY"))
+        assertFalse(store.isBootstrapComplete("^VIX"))
+        assertEquals(emptySet<String>(), store.processedSplits("SPY"))
+        for (key in symbols.take(3)) store.markChecked(key, "$liveDay/night")
+        var corrupt = true
+        val requests = mutableListOf<Pair<String, LocalDate>>()
+        suspend fun poll() = Dd4d76DataSource.load(context, cycleStart, { key, from, _, interval ->
+            if (interval != "1d") null else {
+                val begin = (from * 1000).inNewYork().toLocalDate()
+                requests += key to begin
+                val feed = daily(key, begin, cycleStart + 2_000)
+                if (key == "SPY" && corrupt) feed.copy(currentPrice = 0.0) else feed
+            }
+        }, receivedAt = { cycleStart + 3_000 }) {}
+        try {
+            poll()
+            fail("Corrupt SPY quote accepted")
+        } catch (e: IllegalArgumentException) {
+            assertEquals("SPY 시세 가격 오류", e.message)
+        }
+        assertEquals(listOf("SPY" to earliest), requests)
+        assertFalse(store.isBootstrapComplete("SPY"))
+        assertFalse(store.isBootstrapComplete("^VIX"))
+        assertEquals(originalPrices, symbols.associateWith { store.read(it)!!.dailyMap() })
+        assertEquals(originalVersions, symbols.associateWith(store::unitVersion))
+        assertEquals(original, ledger.last())
+        assertEquals(originalMarks, ledger.marks())
+
+        corrupt = false
+        requests.clear()
+        val repaired = poll()
+        assertEquals(listOf("SPY" to earliest, "^VIX" to earliest), requests)
+        assertTrue(symbols.all(store::isBootstrapComplete))
+        assertEquals(originalPrices, symbols.associateWith { store.read(it)!!.dailyMap() })
+        assertEquals(originalVersions.getValue("SPY") + 1, store.unitVersion("SPY"))
+        for (key in listOf("TQQQ", "QQQ", "^VIX")) {
+            assertEquals(originalVersions.getValue(key), store.unitVersion(key))
+        }
+        assertEquals(original, ledger.last())
+        assertEquals(originalMarks, ledger.marks())
+        assertEquals(original.signal, repaired.official)
+        store.close()
+        requests.clear()
+        assertEquals(original.signal, poll().official)
+        assertTrue(requests.isEmpty())
+        assertEquals(original, OfficialLedger(store.readableDatabase).last())
+    }
+
     // Actual worker data path with independent daily, minute and event publication clocks.
     private inner class Feed(val symbol: String, val ratio: Double) {
         val context: Context = RuntimeEnvironment.getApplication()

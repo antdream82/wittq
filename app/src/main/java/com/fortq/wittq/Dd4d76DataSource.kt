@@ -13,6 +13,7 @@ object Dd4d76DataSource {
         fetch: suspend (String, Long, Long, String) -> MarketData? = { symbol, from, until, interval ->
             StockApiEngine.fetchMarketDataPeriod(context, symbol, from, until, interval)
         },
+        receivedAt: () -> Long = { nowMillis },
         publishOfficial: suspend (Dd4d76AppSnapshot) -> Unit,
     ): Dd4d76AppSnapshot {
         val store = SoftRunner17dHistoryStore.get(context)
@@ -38,6 +39,8 @@ object Dd4d76DataSource {
             val end = resumedDay ?: through
             val sync = DailyHistorySync.prepare(
                 symbol, old, start, nowMillis, store.processedSplits(symbol), resumedDay,
+                forceFull = !store.isBootstrapComplete(symbol),
+                receivedAt = receivedAt,
             ) { from ->
                 val feed = requireNotNull(fetch(symbol, from.atStartOfDay(UsSessions.zone).toEpochSecond(), until, "1d")) {
                     "$symbol 일봉 수신 실패"
